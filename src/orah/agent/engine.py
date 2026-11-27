@@ -290,9 +290,26 @@ class RunEngine:
 
     # ---- public --------------------------------------------------------------------------
 
-    def cancel(self) -> None:
-        """End the run at the next step boundary (operator end from another thread)."""
+    def cancel(self, halt: Callable[[], Any] | None = None) -> None:
+        """Operator end from another thread: halt now, then end at the next step boundary.
+
+        While a run is open the arm is stopped at once (`halt`, e.g. the operator client's
+        stop; default this engine's robot.stop) and the running cell is interrupted, so
+        nothing keeps moving while the engine winds down and ends the run. Before a run has
+        started nothing can be moving, so only the flag is set.
+        """
         self._cancel.set()
+        if self.run_id is None or getattr(self, "_ended", True):
+            return
+        steps = [("stop the arm", halt or self.robot.stop),
+                 ("interrupt the code", getattr(self.session, "interrupt", None))]
+        for name, step in steps:
+            if step is None:
+                continue
+            try:
+                step()
+            except Exception as err:  # noqa: BLE001 - best effort; the run still ends
+                _warn(f"cancel: could not {name}: {type(err).__name__} {err}")
 
     def run(self, task: str) -> RunResult:
         try:
@@ -436,7 +453,7 @@ class RunEngine:
         loop.max_steps = steps
         while True:
             out = loop.step_until(stop_tools)
-            if out.kind == "interrupted":
+            if out.kind == "interrupted" or self._cancel.is_set():  # cancel stopped the arm
                 raise _Ended(False, ENDED_BY_OPERATOR)
             if out.kind == "max_steps" and phase == "explore":
                 self._wait_operator(STEP_LIMIT_REASON)
@@ -509,7 +526,9 @@ class RunEngine:
         self.timers.switch("done")
         verdict = self._final_verdict(solved, note)
         try:
-            self.robot.end_run(verdict)
+            if self.robot.end_run(verdict) is False:  # e.g. orahd shut down and ended it
+                self._emit("error", {"message": "the run had already ended in orahd; its "
+                                                "first verdict is kept there"})
         except Exception as exc:  # noqa: BLE001 - the result still counts locally
             self._emit("error", {"message": f"could not end the run in orahd: {exc}"})
         self._ended = True

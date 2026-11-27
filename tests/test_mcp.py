@@ -134,6 +134,16 @@ def test_end_run_writes_verdict_and_clears_run(ctx, live_daemon):
     assert "no open run" in text_of(call(server, "end_run", {"solved": None, "note": ""}))
 
 
+def test_end_run_of_a_run_already_ended_elsewhere(ctx, live_daemon):
+    _, app = live_daemon
+    server = build_server(ctx)
+    run_id = text_of(call(server, "start_run", {"task": "a"})).strip()
+    app.state.runs.end_run(run_id, {"solved": None, "note": "orahd shut down"})
+    res = call(server, "end_run", {"solved": True, "note": "late"})
+    assert not res.is_error and "already ended" in text_of(res)
+    assert ctx.run_id is None
+
+
 def test_daemon_down_gives_clear_text(tmp_path):
     server = build_server(make_ctx("http://127.0.0.1:9", tmp_path))
     for name, args in [("robot_state", {}), ("observe", {}), ("start_run", {"task": "x"})]:
@@ -174,7 +184,7 @@ def test_start_run_refused_while_stop_latched(ctx, live_daemon):
     ctx.robot.stop()
     res = call(build_server(ctx), "start_run", {"task": "x"})
     assert res.is_error
-    assert "the arm is stopped" in text_of(res) and "orah resume" in text_of(res)
+    assert "the arm is stopped" in text_of(res) and "operator must resume the arm" in text_of(res) and "orah resume" not in text_of(res)
     assert ctx.run_id is None and app.state.runs.active_run() is None
     assert app.state.ctl.stop_latched
 

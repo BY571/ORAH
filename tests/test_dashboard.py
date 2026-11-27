@@ -80,8 +80,10 @@ class ScriptedEngine:
         self.emit("phase", {"phase": "paused", "reason": reason})
         return self.gate.wait_operator(reason)
 
-    def cancel(self):
+    def cancel(self, halt=None):
         self.cancelled.set()
+        if halt is not None:
+            halt()
 
     def close(self):
         self.closed = True
@@ -641,12 +643,73 @@ def test_server_exit_with_open_stream_ends_hung_run(tmp_path):
         assert not srv.is_alive(), "server did not exit with an SSE tab open"
         e = engines[0]
         assert e.cancelled.is_set()
-        assert op.calls == ["stop"]
+        assert op.calls and set(op.calls) == {"stop"}
         assert e.closed
         assert op.ended == [(e.run_id, {"solved": None, "note": "interrupted: dashboard exit"})]
     finally:
         hang.set()
         server.should_exit = True
+
+
+def test_end_stops_the_arm_before_the_engine_winds_down(tmp_path):
+    release = threading.Event()
+
+    def script(e):
+        e.emit("phase", {"phase": "explore"})
+        release.wait(10)  # a model call in flight: the engine sees cancel only after it
+
+    op = FakeOperator()
+    client, engines = make(tmp_path, script, operator=op)
+    client.post("/api/runs", json={"task": "a"}, headers=OWN)
+    wait_for(lambda: engines and engines[0].phase == "explore")
+    assert client.post("/api/end", headers=OWN).status_code == 200
+    try:
+        assert op.calls == ["stop"]  # stopped now, by the operator client
+        assert client.get("/api/state").json()["run"]["running"] is True
+    finally:
+        release.set()
+    wait_idle(client)
+
+
+def test_server_exit_stops_the_arm_without_waiting_for_the_engine(tmp_path):
+    import socket
+
+    from orah.dashboard.app import create_dashboard, make_server
+
+    hang = threading.Event()
+
+    def script(e):
+        e.emit("phase", {"phase": "explore"})
+        hang.wait(30)
+
+    engines = []
+
+    def factory(gate, on_event, judge):
+        engines.append(ScriptedEngine(gate, on_event, judge, script))
+        return engines[-1]
+
+    op = FakeOperator()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = create_dashboard(daemon_config(), factory, operator=op, runs_dir=tmp_path / "runs",
+                           port=port, end_join_s=5.0)
+    server = make_server(app, "127.0.0.1", port, log_level="error")
+    srv = threading.Thread(target=server.run, daemon=True)
+    srv.start()
+    wait_for(lambda: server.started, 10)
+    try:
+        import httpx
+
+        assert httpx.post(f"http://127.0.0.1:{port}/api/runs",
+                          json={"task": "a"}).status_code == 200
+        wait_for(lambda: engines and engines[0].phase == "explore")
+        server.handle_exit(2, None)  # first SIGINT
+        wait_for(lambda: "stop" in op.calls, 1.0)  # well before end_join_s
+    finally:
+        hang.set()
+        server.should_exit = True
+        srv.join(8)
 
 
 def test_event_log_is_bounded_with_marker(tmp_path):

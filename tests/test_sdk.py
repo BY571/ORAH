@@ -271,7 +271,11 @@ def test_robot_start_and_end_run(live_daemon):
     r = Robot(url, client="mcp")
     run_id = r.start_run("pick")
     assert r.run_id == run_id and app.state.runs.active_run() == run_id
-    r.end_run({"solved": True, "note": "ok"})
+    assert r.end_run({"solved": True, "note": "ok"}) is True
     assert r.run_id is None and app.state.runs.active_run() is None
+    r.run_id = run_id  # a second end (another client already ended it) keeps the verdict
+    assert r.end_run({"solved": False}) is False
+    assert r.run_id is None
+    assert app.state.runs.runs_dir.joinpath(run_id, "verdict.json").read_text().count("true")
     with pytest.raises(OrahError):
         r.end_run({"solved": True})

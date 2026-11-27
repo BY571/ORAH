@@ -10,6 +10,7 @@ from orah.models.base import ImagePart, Message, ToolCall, ToolSpec, read_api_ke
 
 _LOCAL_DUMMY_KEY = "not-needed"
 _IMAGE_NOTE = "(image attached in the next message)"
+NO_TEXT = "(no text)"  # an assistant turn with no text and no tool calls (servers reject it)
 
 
 def _image_parts(images: list[ImagePart]) -> list[dict[str, Any]]:
@@ -48,7 +49,9 @@ def _to_openai(messages: list[Message]) -> list[dict[str, Any]]:
             else:
                 out.append({"role": "user", "content": m.text})
         elif m.role == "assistant":
-            d: dict[str, Any] = {"role": "assistant", "content": m.text or None}
+            has_text = bool(m.text and m.text.strip())
+            content = m.text if has_text else (None if m.tool_calls else NO_TEXT)
+            d: dict[str, Any] = {"role": "assistant", "content": content}
             if m.tool_calls:
                 d["tool_calls"] = [
                     {

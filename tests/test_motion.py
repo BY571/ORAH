@@ -32,10 +32,12 @@ class SignalArm(FakeArm):
         super().__init__(**kw)
         self.first_write = threading.Event()
         self.torque_calls: list[bool] = []
+        self.gripper_goals: list[float | None] = []
 
-    def set_torque(self, enabled):
-        super().set_torque(enabled)
+    def set_torque(self, enabled, gripper_goal=None):
+        super().set_torque(enabled, gripper_goal)
         self.torque_calls.append(enabled)
+        self.gripper_goals.append(gripper_goal)
 
     def write_joints(self, target):
         super().write_joints(target)
@@ -60,8 +62,8 @@ def _cfg(**over) -> RobotCfg:
     return RobotCfg.model_validate(raw)
 
 
-def _make(kin, timeout=5.0, initial=HOME, **cfg_over):
-    arm = SignalArm(initial=initial)
+def _make(kin, timeout=5.0, initial=HOME, arm_kw=None, **cfg_over):
+    arm = SignalArm(initial=initial, **(arm_kw or {}))
     arm.connect()
     cfg = _cfg(**cfg_over)
     limits = controller_limits(arm)
@@ -179,7 +181,7 @@ def test_stop_between_moves_blocks_next_move(kin, call):
     assert arm.history == []
     res = call(ctl)
     assert res.status == "stopped"
-    assert "orah resume" in res.reason
+    assert "the operator must resume the arm" in res.reason
     assert res.final_joints == HOME
     assert arm.history == []
     ctl.resume()
@@ -257,6 +259,65 @@ def test_torque_on_at_start(kin):
     assert arm.torque is True
     assert arm.torque_calls == [True]
     assert ctl.state()["torque"] is True
+
+
+def test_grip_on_object_is_kept_through_later_moves(kin):
+    # the gripper closes on an object: commanded 0, but it reads 30 (blocked)
+    arm, ctl = _make(kin, initial={**HOME, "gripper": 60.0}, arm_kw={"gripper_block": 30.0})
+    assert ctl.gripper(0.0).status == "done"
+    assert arm.read_joints()["gripper"] == 30.0
+    arm.history.clear()
+    assert ctl.move_delta((0.01, 0.0, 0.0)).status == "done"
+    assert ctl.move_joints({"shoulder_pan": 5.0}).status == "done"
+    assert arm.history and {wp["gripper"] for wp in arm.history} == {0.0}
+    assert arm.goal["gripper"] == 0.0  # the squeeze never loosens
+    assert arm.torque_calls == [True]  # torque was on: no move re-enabled (re-aligned) it
+
+
+def test_controller_init_commands_the_read_gripper(kin):
+    arm, _ctl = _make(kin, initial={**HOME, "gripper": 42.0})
+    assert arm.gripper_goals == [42.0]
+
+
+def test_move_after_relax_reenables_once_holding_present_gripper(kin):
+    arm, ctl = _make(kin, initial={**HOME, "gripper": 60.0}, arm_kw={"gripper_block": 30.0})
+    assert ctl.gripper(0.0).status == "done"
+    ctl.relax()
+    ctl.resume()
+    arm.gripper_block = 45.0  # the hand opened a bit while limp
+    arm.goal["gripper"] = 45.0
+    assert ctl.move_joints({"shoulder_pan": 2.0}).status == "done"
+    assert arm.torque_calls == [True, False, True]
+    assert arm.gripper_goals[-1] == 45.0  # re-synced from the read, no snap to 0
+    assert {wp["gripper"] for wp in arm.history[-3:]} == {45.0}
+
+
+class FlakyArm(SignalArm):
+    """The serial bus fails on the n-th write of a move (a cable glitch mid move)."""
+
+    def __init__(self, fail_at, **kw):
+        super().__init__(**kw)
+        self.fail_at, self.writes = fail_at, 0
+
+    def write_joints(self, target):
+        self.writes += 1
+        if self.writes == self.fail_at:
+            raise OSError("serial write failed")
+        super().write_joints(target)
+
+
+def test_backend_error_mid_move_holds_and_returns_error(kin):
+    arm = FlakyArm(5, initial=HOME)
+    arm.connect()
+    cfg = _cfg()
+    ctl = MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0,
+                           tick_s=TICK)
+    res = ctl.move_joints(FAR)
+    assert res.status == "error"
+    assert "serial write failed" in res.reason
+    assert len(arm.history) == 5 and arm.history[-1] == arm.history[-2]  # 4 waypoints + hold
+    assert ctl.moving is False
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"  # the slot was released
 
 
 def test_relax_disables_torque(kin):
@@ -427,7 +488,7 @@ def test_state_reports_stop_latch_and_reason(kin):
     ctl.stop()
     s = ctl.state()
     assert ctl.stop_latched is True
-    assert s["stop_latched"] is True and "orah resume" in s["stop_reason"]
+    assert s["stop_latched"] is True and "operator must resume" in s["stop_reason"]
     ctl.resume()
     assert ctl.stop_latched is False and ctl.state()["stop_reason"] is None
     _arm, ctl = _make(kin, timeout=0.1)
@@ -485,7 +546,7 @@ def test_recovery_move_getting_worse_rejected(kin):
     assert res.status == "rejected"
     assert res.reason.startswith("arm is outside the safe envelope (elbow_flex 99.0 > 96.8)")
     assert "home()" in res.reason
-    assert "run `orah relax`, move it by hand into the workspace, then `orah resume`" in res.reason
+    assert "ask the operator to relax the arm, move it by hand into the workspace" in res.reason
     assert arm.history == []
 
 
@@ -552,7 +613,7 @@ def test_watchdog_trip_latches_until_resume(kin):
     n = len(arm.history)
     res = ctl.move_joints({"shoulder_pan": 1.0})
     assert res.status == "stopped"
-    assert "watchdog" in res.reason and "orah resume" in res.reason
+    assert "watchdog" in res.reason and "operator must resume" in res.reason
     assert len(arm.history) == n
     ctl.resume()
     ctl.heartbeat()

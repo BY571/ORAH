@@ -46,7 +46,7 @@ from orah.motion import (
     controller_limits,
 )
 from orah.netguard import LOOPBACK_HOSTS, host_name, is_loopback
-from orah.runlog import RunLogger
+from orah.runlog import RunAlreadyEnded, RunLogger
 from orah.safety import Envelope
 
 Vec3 = tuple[float, float, float]
@@ -110,6 +110,7 @@ class Ctx:
 
 OK = {"ok": True}
 CAMERA_CLOSE_WAIT_S = 1.0
+SHUTDOWN_VERDICT = {"solved": None, "note": "orahd shut down"}
 
 
 def _warn(msg: str) -> None:
@@ -130,8 +131,9 @@ def create_app(
     `bind_host` (default `cfg.daemon.host`) is the address the server listens on; the Host
     header is checked only when it is a loopback address.
 
-    `app.state` exposes `arm`, `cameras`, `ctl`, `runs` and `shutdown()` (stop and hold,
-    close the cameras, disconnect the arm with torque left on).
+    `app.state` exposes `arm`, `cameras`, `ctl`, `runs` and `shutdown()` (stop and hold, end
+    the active run with SHUTDOWN_VERDICT, close the cameras, disconnect the arm with torque
+    left on).
     """
     if arm is None:
         arm = make_arm(cfg.robot)
@@ -344,8 +346,15 @@ def create_app(
 
     @app.post("/runs")
     def start_run(req: RunReq, ctx: RunCtx) -> dict:
+        agent = ctx.client in AGENT_CLIENTS or req.client in AGENT_CLIENTS
+        latched_by = ctl.latched_by
+        if agent and ctl.stop_latched:  # R45: only an operator's run start clears a stop
+            detail = f"the arm is stopped (by {latched_by or 'unknown'}); the operator must resume"
+            best_effort("request", {**ctx.request, "refused": detail}, ctx.run_id)
+            raise HTTPException(409, detail)
         run_id = runs.start_run(req.task, req.agent, req.client)
-        ctl.resume()  # a new run starts with the stop latch cleared (R17)
+        if not agent:
+            ctl.resume()  # an operator's new run starts with the stop latch cleared (R17)
         best_effort("request", ctx.request, run_id)
         best_effort("run_start", {"task": req.task, "agent": req.agent, "client": req.client},
                     run_id)
@@ -356,6 +365,8 @@ def create_app(
         best_effort("request", ctx.request, ctx.run_id)
         try:
             runs.end_run(run_id, req.verdict)
+        except RunAlreadyEnded as exc:
+            raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return OK
@@ -384,6 +395,12 @@ def create_app(
         try:
             ctl.stop()  # halt any move; the arm holds with torque on
         finally:
+            active = runs.active_run()
+            if active:  # a run left open would look unfinished forever
+                try:
+                    runs.end_run(active, dict(SHUTDOWN_VERDICT))
+                except (RunAlreadyEnded, OSError, ValueError) as exc:
+                    _warn(f"could not end run {active}: {exc}")
             for name, cam in cameras.items():
                 locked = cam_locks[name].acquire(timeout=CAMERA_CLOSE_WAIT_S)
                 try:

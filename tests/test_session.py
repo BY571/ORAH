@@ -251,7 +251,7 @@ def test_operator_stop_after_timeout_is_not_cleared(live_daemon, session):
     httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
     assert r.stdout.strip() == "stopped"
-    assert "the operator stopped the arm; ask them to run `orah resume`" in r.error
+    assert "the operator stopped the arm; the operator must resume the arm" in r.error
     assert app.state.ctl.stop_latched
 
 
@@ -367,7 +367,21 @@ def test_agent_code_cannot_clear_operator_stop(live_daemon, session):
     assert r.error is not None and "only the operator can resume" in r.error
     assert app.state.ctl.stop_latched
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).reason)")
-    assert "POST /resume" not in r.stdout and "orah resume" in r.stdout
+    assert "POST /resume" not in r.stdout and "orah resume" not in r.stdout
+    assert "the operator must resume the arm" in r.stdout
+
+
+def test_kernel_sdk_defaults_to_the_code_client(live_daemon, session):
+    # honest agent code that builds its own Robot() must not count as an operator
+    url, app = live_daemon
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    r = session.run("import os; from orah import Robot; print(os.environ['ORAH_CLIENT'])\n"
+                    "Robot().resume()")
+    assert r.stdout.strip() == "code"
+    assert r.error is not None and "only the operator can resume" in r.error
+    r = session.run("Robot().start_run('sneak')")
+    assert r.error is not None and "409" in r.error and "operator must resume" in r.error
+    assert app.state.ctl.stop_latched
 
 
 def test_kernel_death_names_the_existing_latch(live_daemon, session):
@@ -386,6 +400,21 @@ def test_kernel_stop_over_operator_latch_cannot_resume_it(live_daemon, session):
     )
     assert r.stdout.strip() == "False"
     assert app.state.ctl.stop_latched
+
+
+def test_interrupt_from_another_thread_ends_the_cell_now(session):
+    import threading
+
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=session.run("import time; time.sleep(30)")))
+    t0 = time.monotonic()
+    t.start()
+    time.sleep(1.0)
+    session.interrupt()
+    t.join(10)
+    assert not t.is_alive() and time.monotonic() - t0 < 8
+    assert "KeyboardInterrupt" in (box["r"].error or "")
+    assert session.run("print(1 + 1)").stdout.strip() == "2"
 
 
 def test_concurrent_runs_are_serialised(session):

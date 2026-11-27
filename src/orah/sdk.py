@@ -1,6 +1,6 @@
 """HTTP clients for orahd: `Robot` and `Cameras`, the only API agent code uses.
 
-Non-`done` move results (stopped, rejected, watchdog) are returned, never raised, so agent
+Non-`done` move results (stopped, rejected, watchdog, error) are returned, never raised, so agent
 code can branch on `result.status`. Transport and protocol errors raise `OrahError`.
 Heartbeats are sent from a background thread only while a move call is blocked.
 """
@@ -52,10 +52,13 @@ def _default_url() -> str:
 
 
 class _Base:
-    def __init__(self, url: str | None, run_id: str | None, client: str, timeout: float | None):
+    def __init__(
+        self, url: str | None, run_id: str | None, client: str | None, timeout: float | None
+    ):
         self.url = (url or _default_url()).rstrip("/")
         self.run_id = run_id if run_id is not None else os.environ.get("ORAH_RUN_ID")
-        self.client = client
+        # the code kernel sets ORAH_CLIENT=code, so a Robot() built by agent code is an agent
+        self.client = client or os.environ.get("ORAH_CLIENT") or "sdk"
         # Plain client: no Origin header is ever sent (orahd refuses any), Host is the loopback URL.
         self._http = httpx.Client(base_url=self.url, timeout=timeout)
 
@@ -65,7 +68,8 @@ class _Base:
             h["X-Orah-Run"] = self.run_id
         return h
 
-    def _request(self, method: str, path: str, *, json=None, timeout=httpx.USE_CLIENT_DEFAULT):
+    def _request(self, method: str, path: str, *, json=None, timeout=httpx.USE_CLIENT_DEFAULT,
+                 allow: tuple[int, ...] = ()):
         try:
             resp = self._http.request(
                 method, path, json=json, headers=self._headers(), timeout=timeout
@@ -75,7 +79,7 @@ class _Base:
                 f"cannot reach orahd at {self.url} ({type(exc).__name__}: {exc}); "
                 "is `orahd` running?"
             ) from None
-        if resp.status_code >= 400:
+        if resp.status_code >= 400 and resp.status_code not in allow:
             raise OrahError(f"orahd {method} {path} -> {resp.status_code}: {_detail(resp)}")
         return resp
 
@@ -126,7 +130,7 @@ class Robot(_Base):
         self,
         url: str | None = None,
         run_id: str | None = None,
-        client: str = "sdk",
+        client: str | None = None,
         heartbeat_timeout_s: float | None = None,
     ):
         super().__init__(url, run_id, client, timeout=None)
@@ -214,13 +218,17 @@ class Robot(_Base):
         self.run_id = run_id
         return run_id
 
-    def end_run(self, verdict: dict) -> None:
-        """Close the open run with a verdict and stop sending its id."""
+    def end_run(self, verdict: dict) -> bool:
+        """Close the open run with a verdict and stop sending its id.
+
+        Returns True, or False when the run had already ended (orahd answers 409 and keeps the
+        first verdict)."""
         if not self.run_id:
             raise OrahError("no open run; call start_run first")
-        self._request("POST", f"/runs/{self.run_id}/end", json={"verdict": verdict},
-                      timeout=10.0)
+        resp = self._request("POST", f"/runs/{self.run_id}/end", json={"verdict": verdict},
+                             timeout=10.0, allow=(409,))
         self.run_id = None
+        return resp.status_code != 409
 
     # ---- control ----
 
@@ -289,7 +297,9 @@ class Robot(_Base):
 
 
 class Cameras(_Base):
-    def __init__(self, url: str | None = None, run_id: str | None = None, client: str = "sdk"):
+    def __init__(
+        self, url: str | None = None, run_id: str | None = None, client: str | None = None
+    ):
         super().__init__(url, run_id, client, timeout=15.0)
 
     def names(self) -> list[str]:

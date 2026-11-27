@@ -56,7 +56,7 @@ MAX_ERROR = 20_000
 MAX_IMAGES = 8
 MAX_PNG_BYTES = 5_000_000
 _SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS")
-OPERATOR_STOPPED = "the operator stopped the arm; ask them to run `orah resume`"
+OPERATOR_STOPPED = "the operator stopped the arm; the operator must resume the arm"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 _STARTUP = '''
@@ -226,6 +226,17 @@ class CodeSession:
             if self._km is not None:
                 self.restart()
 
+    def interrupt(self) -> None:
+        """Interrupt the running cell now, from any thread (run() holds the lock); the cell
+        returns with a KeyboardInterrupt error and the session stays usable."""
+        km = self._km
+        if km is None:
+            return
+        try:
+            km.interrupt_kernel()
+        except Exception as exc:  # noqa: BLE001 - kernel gone: nothing is running
+            warnings.warn(f"orah: kernel interrupt: {exc}", stacklevel=2)
+
     def shutdown(self) -> None:
         self._kill()
         self._http.close()
@@ -290,6 +301,7 @@ class CodeSession:
         if self.run_id:
             env["ORAH_RUN_ID"] = self.run_id
         env["ORAH_URL"] = self.daemon_url
+        env["ORAH_CLIENT"] = "code"  # a Robot() built by agent code is an agent client (R45)
         # the kernel imports the same orah package as this process
         src = str(Path(__file__).resolve().parents[1])
         env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)

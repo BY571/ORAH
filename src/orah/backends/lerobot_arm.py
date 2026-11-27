@@ -78,12 +78,24 @@ class LeRobotArm:
     def write_joints(self, target: dict[str, float]) -> None:
         self._robot.send_action({f"{j}{_SUFFIX}": float(v) for j, v in target.items()})
 
-    def set_torque(self, enabled: bool) -> None:
+    def set_torque(self, enabled: bool, gripper_goal: float | None = None) -> None:
+        """Enable or disable torque on every motor.
+
+        Enabling first aligns the goal registers (they may hold a stale value) so the arm holds
+        where it is instead of jumping. With `gripper_goal`, the arm joints are aligned with the
+        present pose and the gripper goal is set to `gripper_goal` (the last commanded opening):
+        a gripper blocked on an object reads wider than its command, and aligning it to that
+        read would loosen the grasp.
+        """
         bus = self._robot.bus
         if enabled:
-            # Goal registers may hold a stale value; align them with the present pose first so
-            # enabling torque holds the arm where it is instead of jumping.
-            self._align_goal()
+            if gripper_goal is None:
+                self._align_goal()
+            else:
+                arm = [j for j in JOINTS if j != "gripper"]
+                goal = dict(bus.sync_read("Present_Position", arm))
+                goal["gripper"] = float(gripper_goal)
+                bus.sync_write("Goal_Position", goal)
             bus.enable_torque()
         else:
             bus.disable_torque()

@@ -1,3 +1,5 @@
+import threading
+import time
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -38,18 +40,18 @@ class FakeBus:
     def resolution(self, model):
         return 4096
 
-    def sync_read(self, reg):
-        return {j: 10.0 for j in JOINTS}
+    def sync_read(self, reg, motors=None):
+        return {j: 10.0 for j in (motors or JOINTS)}
 
     def sync_write(self, reg, vals):
         self.writes.append((reg, vals))
         self.log.append(f"write {reg}")
 
-    def enable_torque(self):
+    def enable_torque(self, motors=None):
         self.torque = True
         self.log.append("torque on")
 
-    def disable_torque(self):
+    def disable_torque(self, motors=None):
         self.torque = False
         self.log.append("torque off")
 
@@ -199,6 +201,17 @@ def test_torque_on_aligns_goal_first(so):
     assert bus.torque is False
 
 
+def test_torque_on_with_gripper_goal_keeps_the_grasp(so):
+    # the gripper blocked on an object reads 10 while commanded 0: aligning it to the read
+    # would loosen the grasp, so only the arm joints are aligned to present
+    arm = make_arm()
+    arm.set_torque(True, gripper_goal=0.0)
+    bus = so.last.bus
+    arm_joints = {j: 10.0 for j in JOINTS if j != "gripper"}
+    assert bus.writes == [("Goal_Position", {**arm_joints, "gripper": 0.0})]
+    assert so.last.log[-1] == "torque on"
+
+
 # ---- OpenCV camera (cv2.VideoCapture mocked) ----
 
 
@@ -229,7 +242,9 @@ class FakeCap:
         return self.props.get(k, 0)
 
     def read(self):
-        f = self.frames.pop(0) if self.frames else None
+        # a live stream: the last planned frame repeats (None = the device keeps failing)
+        time.sleep(0.002)
+        f = self.frames.pop(0) if len(self.frames) > 1 else (self.frames or [None])[0]
         return (f is not None), f
 
     def release(self):
@@ -241,11 +256,74 @@ def cap(monkeypatch):
     FakeCap.instances, FakeCap.plan = [], []
     FakeCap.set_exc = FakeCap.size_override = None
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
-    return FakeCap
+    monkeypatch.setattr(OpenCVCamera, "FRESH_TIMEOUT_S", 0.2)
+    yield FakeCap
+    for c in _OPENED:  # stop every reader thread a test left running
+        c.close()
+    _OPENED.clear()
+
+
+class StreamCap:
+    """A V4L2 capture: frames arrive at `fps` from open into a driver queue of BUFFERSIZE
+    (default 4); when full, new frames are dropped; read() returns the oldest queued one.
+    Frame k carries k in pixel (0, 0, 0); `produced[k]` is when the camera captured it."""
+
+    FPS = 50.0
+    last = None
+
+    def __init__(self, device, api):
+        self.t0 = time.monotonic()
+        self.bufsize = 4
+        self.queue: list[int] = []
+        self.next_k = 0  # next frame the camera produces
+        self.produced: dict[int, float] = {}
+        self.props = {}
+        self.released = False
+        StreamCap.last = self
+
+    def isOpened(self):
+        return True
+
+    def set(self, k, v):
+        self.props[k] = v
+        if k == cv2.CAP_PROP_BUFFERSIZE:
+            self.bufsize = int(v)
+
+    def get(self, k):
+        return {cv2.CAP_PROP_FRAME_WIDTH: 640, cv2.CAP_PROP_FRAME_HEIGHT: 480}.get(k, 0)
+
+    def _fill(self):
+        now = time.monotonic()
+        while self.t0 + self.next_k / self.FPS <= now:
+            k = self.next_k
+            self.produced[k] = self.t0 + k / self.FPS
+            if len(self.queue) < self.bufsize:
+                self.queue.append(k)
+            self.next_k += 1
+
+    def read(self):
+        if self.released:
+            return False, None
+        self._fill()
+        while not self.queue:
+            time.sleep(max(0.0, self.t0 + self.next_k / self.FPS - time.monotonic()))
+            self._fill()
+        k = self.queue.pop(0)
+        frame = np.zeros((4, 4, 3), np.uint8)
+        frame[0, 0, 0] = k % 256
+        return True, frame
+
+    def release(self):
+        self.released = True
+
+
+_OPENED: list[OpenCVCamera] = []
 
 
 def cam(rotation=0, device="/dev/video0"):
-    return OpenCVCamera("wrist", CameraCfg(backend="opencv", device=device, rotation=rotation))
+    c = OpenCVCamera("wrist", CameraCfg(backend="opencv", device=device, rotation=rotation))
+    _OPENED.append(c)
+    return c
 
 
 def bgr_frame():
@@ -315,6 +393,48 @@ def test_size_mismatch_raises_and_releases(cap):
     with pytest.raises(CameraError, match="wrist.*320x240"):
         cam().open()
     assert cap.instances[0].released
+
+
+def test_grab_after_idle_returns_a_frame_captured_after_the_request(monkeypatch):
+    monkeypatch.setattr(cv2, "VideoCapture", StreamCap)
+    c = cam()
+    c.open()
+    try:
+        time.sleep(0.3)  # idle: an unread driver queue would now hold frames from open time
+        for _ in range(3):
+            t_req = time.monotonic()
+            frame = c.grab()
+            k = int(frame[0, 0, 2])  # BGR channel 0 lands in RGB channel 2
+            age = t_req - StreamCap.last.produced[k]
+            assert age < 1 / StreamCap.FPS, f"frame {k} is {age * 1000:.0f} ms older than the request"
+            time.sleep(0.1)
+        assert StreamCap.last.props[cv2.CAP_PROP_BUFFERSIZE] == 1
+    finally:
+        c.close()
+    assert StreamCap.last.released
+
+
+def test_close_stops_the_reader_thread(cap):
+    cap.plan = [[bgr_frame()]]
+    c = cam()
+    before = {t.name for t in threading.enumerate()}
+    c.open()
+    c.grab()
+    c.close()
+    leftover = [t for t in threading.enumerate() if t.name not in before and "wrist" in t.name]
+    assert leftover == []
+    assert cap.instances[0].released
+
+
+def test_no_fresh_frame_names_the_camera(cap):
+    cap.plan = [[None], [None]]
+    c = cam()
+    c.open()
+    t0 = time.monotonic()
+    with pytest.raises(CameraError, match="wrist"):
+        c.grab()
+    assert time.monotonic() - t0 < 2.0
+    c.close()
 
 
 def test_grab_before_open_tries_open_once(cap):

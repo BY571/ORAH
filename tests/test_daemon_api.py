@@ -199,6 +199,68 @@ def test_new_run_auto_resumes(daemon_client):
     assert c.post("/move/joints", json={"joints": NEAR}).json()["status"] == "done"
 
 
+@pytest.mark.parametrize("client", ["code-session", "code", "agent", "mcp"])
+def test_agent_client_cannot_start_a_run_over_an_operator_stop(daemon_client, client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/runs", json={"task": "t", "agent": "a", "client": client},
+               headers={"X-Orah-Client": client})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the arm is stopped (by cli); the operator must resume"
+    assert c.get("/state").json()["stop_latched"] is True
+    assert not list((c.app.state.runs.runs_dir).glob("*/meta.json"))  # no run was opened
+
+
+@pytest.mark.parametrize("client", ["cli", "dashboard", "sdk"])
+def test_operator_client_run_start_auto_resumes(daemon_client, client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/runs", json={"task": "t", "agent": "a", "client": client},
+               headers={"X-Orah-Client": client})
+    assert r.status_code == 200
+    assert c.get("/state").json()["stop_latched"] is False
+
+
+def test_backend_error_mid_move_is_a_move_result_not_500(daemon_factory):
+    class Flaky(FakeArm):
+        n = 0
+
+        def write_joints(self, target):
+            Flaky.n += 1
+            if Flaky.n == 3:
+                raise OSError("serial write failed")
+            super().write_joints(target)
+
+    arm = Flaky(initial=DAEMON_HOME)
+    arm.connect()
+    c = daemon_factory(arm=arm)
+    r = c.post("/move/joints", json={"joints": {"shoulder_pan": 30.0}})
+    assert r.status_code == 200
+    assert r.json()["status"] == "error" and "serial write failed" in r.json()["reason"]
+
+
+def test_second_end_of_a_run_is_409_and_keeps_the_verdict(daemon_client):
+    c = daemon_client
+    run_id = _start_run(c)
+    assert c.post(f"/runs/{run_id}/end", json={"verdict": {"solved": True}}).status_code == 200
+    r = c.post(f"/runs/{run_id}/end", json={"verdict": {"solved": False}})
+    assert r.status_code == 409 and "already ended" in r.json()["detail"]
+    verdict = json.loads((c.app.state.runs.runs_dir / run_id / "verdict.json").read_text())
+    assert verdict == {"solved": True}
+
+
+def test_shutdown_ends_the_active_run(tmp_path):
+    arm = FakeArm(initial=DAEMON_HOME)
+    arm.connect()
+    app = create_app(daemon_config(), arm=arm, cameras={}, runs_dir=tmp_path / "runs",
+                     tick_s=0.005)
+    run_id = app.state.runs.start_run("t", "a", "cli")
+    app.state.shutdown()
+    meta = json.loads((tmp_path / "runs" / run_id / "meta.json").read_text())
+    assert "ended" in meta
+    assert meta["verdict"] == {"solved": None, "note": "orahd shut down"}
+
+
 def test_relax_and_heartbeat(daemon_client):
     c = daemon_client
     assert c.post("/heartbeat").json() == {"ok": True}
@@ -688,7 +750,7 @@ def test_agent_clients_cannot_resume_unconditionally(daemon_client, client):
     c.post("/stop", headers={"X-Orah-Client": "cli"})
     r = c.post("/resume", headers={"X-Orah-Client": client})
     assert r.status_code == 403
-    assert "only the operator can resume: run `orah resume`" in r.json()["detail"]
+    assert "only the operator can resume the arm" in r.json()["detail"]
     assert c.get("/state").json()["stop_latched"] is True
 
 

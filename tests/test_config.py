@@ -21,8 +21,8 @@ def test_example_config_loads():
     cfg = load_config(EXAMPLE)
     assert cfg.default_agent in cfg.agents
     assert set(cfg.cameras) == {"wrist", "overview"}
-    assert list(cfg.compute) == ["gym1"]
-    assert cfg.compute["gym1"].use == ["inference"]
+    assert list(cfg.compute) == ["my-jetson"]
+    assert cfg.compute["my-jetson"].use == ["inference"]
 
 
 def test_unknown_default_agent_errors(tmp_path):
@@ -65,3 +65,28 @@ def test_env_override_data_dir(tmp_path, monkeypatch):
 def test_missing_file_is_config_error(tmp_path):
     with pytest.raises(ConfigError, match="not found"):
         load_config(tmp_path / "missing.yaml")
+
+
+def test_tests_never_touch_the_user_config_data_or_daemon():
+    # tests/conftest.py isolates every test: a real config, data dir or orahd must never leak in
+    import os
+    import socket
+    from urllib.parse import urlsplit
+
+    import platformdirs
+
+    from orah import paths
+
+    assert not paths.config_path().exists()
+    assert paths.config_path() != Path(platformdirs.user_config_dir("orah")) / "config.yaml"
+    assert paths.data_dir() != Path(platformdirs.user_data_dir("orah"))
+    url = urlsplit(os.environ["ORAH_URL"])
+    with socket.socket() as s:
+        assert s.connect_ex((url.hostname, url.port)) != 0  # nothing listens there
+
+
+def test_non_utf8_config_is_a_config_error(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_bytes(b"agents: \xff\xfe\x00 broken")
+    with pytest.raises(ConfigError, match="config.yaml"):
+        load_config(p)

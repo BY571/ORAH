@@ -22,12 +22,16 @@ class FakeArm:
         limits: dict | None = None,
         initial: dict | None = None,
         fail_connect: bool = False,
+        gripper_block: float | None = None,
     ):
+        """`gripper_block`: the gripper closes no further than this opening (an object sits
+        between the fingers), so its read position differs from its command below it."""
         self._limits = dict(limits) if limits is not None else dict(DEFAULT_LIMITS)
-        self._state = {j: 0.0 for j in self._limits}
+        self.goal = {j: 0.0 for j in self._limits}  # the goal registers (last command)
         if initial:
-            self._state.update({k: float(v) for k, v in initial.items()})
+            self.goal.update({k: float(v) for k, v in initial.items()})
         self._fail_connect = fail_connect
+        self.gripper_block = gripper_block
         self.connected = False
         self.torque = False
         self.history: list[dict] = []
@@ -44,21 +48,35 @@ class FakeArm:
         if not self.connected:
             raise ConnectionError("fake arm: not connected")
 
+    def _present(self) -> dict[str, float]:
+        present = dict(self.goal)
+        if self.gripper_block is not None and "gripper" in present:
+            present["gripper"] = max(present["gripper"], self.gripper_block)
+        return present
+
     def read_joints(self) -> dict[str, float]:
         self._require_connected()
-        return dict(self._state)
+        return self._present()
 
     def write_joints(self, target: dict[str, float]) -> None:
         self._require_connected()
-        unknown = set(target) - set(self._state)
+        unknown = set(target) - set(self.goal)
         if unknown:
             raise ValueError(f"unknown joints: {sorted(unknown)}")
         target = {k: float(v) for k, v in target.items()}
         self.history.append(dict(target))
-        self._state.update(target)
+        self.goal.update(target)
 
-    def set_torque(self, enabled: bool) -> None:
+    def set_torque(self, enabled: bool, gripper_goal: float | None = None) -> None:
+        """Like the real arm: enabling aligns the arm goals with the present pose and sets the
+        gripper goal to `gripper_goal` (the present opening when None)."""
         self._require_connected()
+        if enabled:
+            present = self._present()
+            gripper = present.get("gripper") if gripper_goal is None else float(gripper_goal)
+            self.goal.update(present)
+            if gripper is not None:
+                self.goal["gripper"] = gripper
         self.torque = enabled
 
     def joint_limits(self) -> dict[str, tuple[float, float]]:

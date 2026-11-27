@@ -117,7 +117,7 @@ def build_server(ctx: ToolContext) -> Server:
             if st.get("stop_latched"):  # R35: /runs would auto-resume; only the operator may
                 return ToolResult(
                     f"error: the arm is stopped (by {st.get('latched_by') or 'unknown'}); "
-                    "ask the operator to run `orah resume`, then start a run")
+                    "the operator must resume the arm, then start a run")
             run_id = ctx.robot.start_run(task, agent="mcp")
             ctx.cams.run_id = run_id
             ctx.run_id = run_id
@@ -135,14 +135,15 @@ def build_server(ctx: ToolContext) -> Server:
         if not run_id:
             return ToolResult("error: no open run; call start_run first")
         try:
-            ctx.robot.end_run({"solved": solved, "note": note, "judge": "mcp-client"})
+            ended = ctx.robot.end_run({"solved": solved, "note": note, "judge": "mcp-client"})
         except Exception as exc:  # noqa: BLE001
             return ToolResult(f"error: {exc}")
+        done = "ended" if ended is not False else "had already ended; its first verdict is kept"
         try:
             _clear_run(ctx)
         except Exception as exc:  # noqa: BLE001 - verdict is written; only the kernel failed
-            return ToolResult(f"run {run_id} ended, but the code kernel could not restart: {exc}")
-        return ToolResult(f"run {run_id} ended")
+            return ToolResult(f"run {run_id} {done}, but the code kernel could not restart: {exc}")
+        return ToolResult(f"run {run_id} {done}")
 
     tools = [*build_tools(ctx), Tool(START_RUN.name, START_RUN.description, START_RUN.schema, start_run),
              Tool(END_RUN.name, END_RUN.description, END_RUN.schema, end_run)]

@@ -253,3 +253,39 @@ def test_http_error_propagates():
     route = Mock(OPENAI_URL, {"error": {"message": "bad key"}}, status=401)
     with pytest.raises(openai.AuthenticationError):
         make_model(_openai_cfg(), route.client).complete([Message(role="user", text="x")], [])
+
+
+def _anthropic_ok():
+    return {
+        "id": "m", "type": "message", "role": "assistant", "model": "m-test",
+        "content": [{"type": "text", "text": "."}], "stop_reason": "end_turn",
+        "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
+    }  # fmt: skip
+
+
+def _text_blocks(body):
+    return [b for m in body["messages"] for b in m["content"] if b["type"] == "text"]
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+def test_anthropic_never_sends_an_empty_text_block(text):
+    # the API rejects an empty text block; an empty assistant turn (no text, no tool calls)
+    # must not end every later request of the run with a 400
+    route = Mock(ANTHROPIC_URL, _anthropic_ok())
+    msgs = [Message(role="user", text="go"), Message(role="assistant", text=text),
+            Message(role="user", text=text),
+            Message(role="assistant", text=text, tool_calls=[ToolCall("a", "t", {})]),
+            Message(role="tool", text="r", tool_call_id="a")]
+    make_model(_anthropic_cfg(), route.client).complete(msgs, [])
+    body = route.body()
+    assert all(b["text"].strip() for b in _text_blocks(body)), _text_blocks(body)
+    assert body["messages"][1]["content"] == [{"type": "text", "text": "(no text)"}]
+    assert [b["type"] for b in body["messages"][3]["content"]] == ["tool_use"]
+
+
+def test_openai_empty_assistant_turn_gets_a_placeholder():
+    route = Mock(OPENAI_URL, _openai_reply({"role": "assistant", "content": "hi"}))
+    msgs = [Message(role="user", text="go"), Message(role="assistant", text=""),
+            Message(role="user", text="more")]
+    make_model(_openai_cfg(), route.client).complete(msgs, [])
+    assert route.body()["messages"][1] == {"role": "assistant", "content": "(no text)"}

@@ -14,6 +14,10 @@ import numpy as np
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 
 
+
+class RunAlreadyEnded(Exception):
+    """end_run on a run that has already ended: the first verdict is kept."""
+
 class RunLogger:
     def __init__(self, runs_dir: Path):
         self.runs_dir = Path(runs_dir)
@@ -65,6 +69,8 @@ class RunLogger:
         with self._lock:
             meta_path = self._dir(run_id) / "meta.json"
             meta = json.loads(meta_path.read_text())
+            if "ended" in meta:  # a second end must not overwrite the verdict
+                raise RunAlreadyEnded(f"run {run_id} already ended at {meta['ended']}")
             meta["ended"] = datetime.now().isoformat()
             if verdict is not None:
                 meta["verdict"] = verdict
