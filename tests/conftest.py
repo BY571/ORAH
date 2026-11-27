@@ -65,3 +65,46 @@ def daemon_factory(tmp_path):
 @pytest.fixture
 def daemon_client(daemon_factory):
     return daemon_factory()
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def live_daemon(tmp_path):
+    """Real uvicorn orahd with fake backends on a free port. Yields (url, app)."""
+    import threading
+    import time
+
+    import uvicorn
+
+    from orah.daemon.app import create_app
+
+    arm = FakeArm(initial=DAEMON_HOME)
+    arm.connect()
+    cfg = daemon_config()
+    cfg.daemon.heartbeat_timeout_s = 0.6
+    app = create_app(
+        cfg, arm=arm, cameras={"wrist": FakeCamera("wrist")},
+        runs_dir=tmp_path / "runs", tick_s=0.005,
+    )
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("live orahd did not start")
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{port}", app
+    finally:
+        server.should_exit = True
+        t.join(5)
+        app.state.shutdown()
