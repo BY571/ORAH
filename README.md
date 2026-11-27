@@ -9,7 +9,7 @@ You need an SO-101 follower arm, two USB webcams (one on the wrist, one overview
 1. **Install from a clone.**
 
    ```bash
-   git clone <repository url> orah     # placeholder: the public URL comes at release
+   git clone https://github.com/BY571/ORAH.git orah
    cd orah
    uv sync
    source .venv/bin/activate     # puts orah and orahd on your PATH
