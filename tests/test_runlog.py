@@ -3,6 +3,7 @@ import re
 import threading
 
 import numpy as np
+import pytest
 
 from orah.runlog import RunLogger
 
@@ -26,6 +27,19 @@ def test_start_and_end_run_creates_layout(tmp_path):
     assert "ended" in meta and meta["verdict"] == {"success": True}
     log.set_verdict(rid, {"score": 1})
     assert json.loads((run / "verdict.json").read_text()) == {"score": 1}
+
+
+def test_second_end_cannot_overwrite_the_verdict(tmp_path):
+    from orah.runlog import RunAlreadyEnded
+
+    log = RunLogger(tmp_path)
+    rid = log.start_run("t", "a", "cli")
+    log.end_run(rid, {"solved": True, "note": "human"})
+    with pytest.raises(RunAlreadyEnded, match=rid):
+        log.end_run(rid, {"solved": None, "note": "orahd shut down"})
+    meta = json.loads((tmp_path / rid / "meta.json").read_text())
+    assert meta["verdict"] == {"solved": True, "note": "human"}
+    assert json.loads((tmp_path / rid / "verdict.json").read_text())["note"] == "human"
 
 
 def test_event_without_run_goes_to_session_log(tmp_path):
@@ -142,7 +156,6 @@ def test_state_without_run_goes_to_session(tmp_path):
 
 
 def test_bad_run_ids_rejected(tmp_path):
-    import pytest
 
     log = RunLogger(tmp_path)
     img = np.zeros((8, 8, 3), np.uint8)

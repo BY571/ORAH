@@ -46,7 +46,7 @@ from orah.motion import (
     controller_limits,
 )
 from orah.netguard import LOOPBACK_HOSTS, host_name, is_loopback
-from orah.runlog import RunLogger
+from orah.runlog import RunAlreadyEnded, RunLogger
 from orah.safety import Envelope
 
 Vec3 = tuple[float, float, float]
@@ -363,6 +363,8 @@ def create_app(
         best_effort("request", ctx.request, ctx.run_id)
         try:
             runs.end_run(run_id, req.verdict)
+        except RunAlreadyEnded as exc:
+            raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return OK

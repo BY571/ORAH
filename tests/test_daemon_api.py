@@ -239,6 +239,16 @@ def test_backend_error_mid_move_is_a_move_result_not_500(daemon_factory):
     assert r.json()["status"] == "error" and "serial write failed" in r.json()["reason"]
 
 
+def test_second_end_of_a_run_is_409_and_keeps_the_verdict(daemon_client):
+    c = daemon_client
+    run_id = _start_run(c)
+    assert c.post(f"/runs/{run_id}/end", json={"verdict": {"solved": True}}).status_code == 200
+    r = c.post(f"/runs/{run_id}/end", json={"verdict": {"solved": False}})
+    assert r.status_code == 409 and "already ended" in r.json()["detail"]
+    verdict = json.loads((c.app.state.runs.runs_dir / run_id / "verdict.json").read_text())
+    assert verdict == {"solved": True}
+
+
 def test_relax_and_heartbeat(daemon_client):
     c = daemon_client
     assert c.post("/heartbeat").json() == {"ok": True}

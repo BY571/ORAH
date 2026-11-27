@@ -350,8 +350,10 @@ class _Desk:
             return
         try:
             self.operator.run_id = run_id
-            self.operator.end_run(dict(EXIT_VERDICT))
-            _log(f"run {run_id} ended: {EXIT_VERDICT['note']}")
+            if self.operator.end_run(dict(EXIT_VERDICT)) is False:
+                _log(f"run {run_id} had already ended; its verdict is kept")
+            else:
+                _log(f"run {run_id} ended: {EXIT_VERDICT['note']}")
         except Exception as exc:  # noqa: BLE001
             _log(f"could not end run {run_id} in orahd ({exc}); it stays open")
         finally:

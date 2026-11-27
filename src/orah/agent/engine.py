@@ -526,7 +526,9 @@ class RunEngine:
         self.timers.switch("done")
         verdict = self._final_verdict(solved, note)
         try:
-            self.robot.end_run(verdict)
+            if self.robot.end_run(verdict) is False:  # e.g. orahd shut down and ended it
+                self._emit("error", {"message": "the run had already ended in orahd; its "
+                                                "first verdict is kept there"})
         except Exception as exc:  # noqa: BLE001 - the result still counts locally
             self._emit("error", {"message": f"could not end the run in orahd: {exc}"})
         self._ended = True
