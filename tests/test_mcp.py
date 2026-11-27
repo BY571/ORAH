@@ -343,4 +343,3 @@ def test_exit_cleanup_is_bounded_with_hung_daemon_and_busy_cell(live_daemon, tmp
     finally:
         session.shutdown()
         hole.close()
-
