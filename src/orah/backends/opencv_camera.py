@@ -28,13 +28,14 @@ class OpenCVCamera:
 
     FRESH_TIMEOUT_S = 0.5
     JOIN_S = 2.0
+    READ_TIMEOUT_MS = 1000  # a stalled device returns from read() instead of hanging
 
     def __init__(self, name: str, cfg: CameraCfg):
         self.name = name
         self.cfg = cfg
         self._cap: cv2.VideoCapture | None = None
         self._thread: threading.Thread | None = None
-        self._running = threading.Event()
+        self._stop: threading.Event | None = None  # one per reader thread
         self._fresh = threading.Condition()
         self._latest: tuple[float, np.ndarray] | None = None  # (arrival monotonic time, BGR)
         self._reopen = threading.Lock()
@@ -55,6 +56,8 @@ class OpenCVCamera:
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
             cap.set(cv2.CAP_PROP_FPS, self.cfg.fps)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+                cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, self.READ_TIMEOUT_MS)
             got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             if got != (self.cfg.width, self.cfg.height):
                 raise CameraError(
@@ -67,30 +70,40 @@ class OpenCVCamera:
         self._cap = cap
         with self._fresh:
             self._latest = None
-        self._running.set()
+        self._stop = threading.Event()
         self._thread = threading.Thread(
-            target=self._reader, args=(cap,), name=f"orah-camera-{self.name}", daemon=True
+            target=self._reader, args=(cap, self._stop), name=f"orah-camera-{self.name}",
+            daemon=True,
         )
         self._thread.start()
 
-    def _reader(self, cap: cv2.VideoCapture) -> None:
-        while self._running.is_set():
-            ok, frame = cap.read()
-            if not (ok and frame is not None):
-                time.sleep(0.02)  # unplugged or failing: grab() times out and reopens
-                continue
-            with self._fresh:
-                self._latest = (time.monotonic(), frame)
-                self._fresh.notify_all()
+    def _reader(self, cap: cv2.VideoCapture, stop: threading.Event) -> None:
+        # The reader owns its capture and is the only thread that releases it, after its last
+        # read() returned: releasing a capture another thread is reading can crash OpenCV.
+        try:
+            while not stop.is_set():
+                ok, frame = cap.read()
+                if stop.is_set():
+                    break
+                if not (ok and frame is not None):
+                    time.sleep(0.02)  # unplugged or failing: grab() times out and reopens
+                    continue
+                with self._fresh:
+                    self._latest = (time.monotonic(), frame)
+                    self._fresh.notify_all()
+        finally:
+            cap.release()
 
     def close(self) -> None:
-        self._running.clear()
+        """Stop the reader and wait up to JOIN_S for it. The reader releases the capture when
+        it exits; if the join times out (read() hung), it does so once that read returns."""
+        stop, self._stop = self._stop, None
         thread, self._thread = self._thread, None
+        self._cap = None
+        if stop is not None:
+            stop.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(self.JOIN_S)
-        if self._cap is not None:
-            self._cap.release()
-            self._cap = None
 
     def _wait_fresh(self, since: float) -> np.ndarray | None:
         deadline = time.monotonic() + self.FRESH_TIMEOUT_S

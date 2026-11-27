@@ -437,6 +437,60 @@ def test_no_fresh_frame_names_the_camera(cap):
     c.close()
 
 
+class HungCap(FakeCap):
+    """A capture whose read() hangs (a stalled USB camera) and records any release() that
+    lands while a read() is still in progress."""
+
+    READ_S = 0.4
+
+    def __init__(self, device, api):
+        super().__init__(device, api)
+        self.reading = False
+        self.released_mid_read = False
+        self.read_returned = threading.Event()
+
+    def read(self):
+        self.reading = True
+        try:
+            if self.released:
+                return False, None
+            time.sleep(self.READ_S)
+            return True, bgr_frame()
+        finally:
+            self.reading = False
+            self.read_returned.set()
+
+    def release(self):
+        self.released_mid_read |= self.reading
+        super().release()
+
+
+def test_close_never_releases_while_a_read_is_in_progress(cap, monkeypatch):
+    monkeypatch.setattr(cv2, "VideoCapture", HungCap)
+    monkeypatch.setattr(OpenCVCamera, "JOIN_S", 0.05)  # join times out mid read
+    c = cam()
+    c.open()
+    inst = cap.instances[0]
+    time.sleep(0.05)  # the reader is now inside read()
+    assert inst.reading
+    c.close()
+    assert not inst.released_mid_read
+    deadline = time.monotonic() + 2
+    while not inst.released and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert inst.released, "the reader thread releases the capture when its read returns"
+    assert not inst.released_mid_read
+
+
+def test_open_sets_a_read_timeout_where_supported(cap):
+    cap.plan = [[bgr_frame()]]
+    c = cam()
+    c.open()
+    c.grab()
+    if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+        assert cap.instances[0].props[cv2.CAP_PROP_READ_TIMEOUT_MSEC] == 1000
+
+
 def test_grab_before_open_tries_open_once(cap):
     cap.plan = [[bgr_frame()]]
     assert cam().grab().shape == (2, 3, 3)
