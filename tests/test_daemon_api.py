@@ -718,3 +718,13 @@ def test_latch_reasons_do_not_invite_post_resume(daemon_client):
     c = daemon_client
     c.post("/stop")
     assert "POST /resume" not in c.get("/state").json()["stop_reason"]
+
+
+def test_agent_stop_over_operator_latch_cannot_resume_it(daemon_client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    h = {"X-Orah-Client": "code"}
+    piggy = c.post("/stop", headers=h).json()["stop_id"]
+    r = c.post("/resume", headers=h, json={"stop_id": piggy}).json()
+    assert r["resumed"] is False
+    assert c.get("/state").json()["stop_latched"] is True

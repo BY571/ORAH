@@ -601,3 +601,13 @@ def test_relax_and_watchdog_bump_the_epoch(kin):
     ctl.resume(own2)
     assert ctl.move_joints(FAR).status == "watchdog"
     assert ctl.resume(own2) is False and ctl.state()["latched_by"] == "watchdog"
+
+
+def test_stop_on_top_of_a_latch_is_not_resumable(kin):
+    _, ctl = _make(kin)
+    ctl.stop("cli")
+    piggy, already, _ = ctl.stop("code")
+    assert already is True
+    assert ctl.resume(piggy) is False  # a later stop cannot launder the operator's latch
+    assert ctl.stop_latched and ctl.state()["latched_by"] == "code"
+    assert ctl.resume() is True

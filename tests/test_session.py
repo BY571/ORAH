@@ -375,3 +375,14 @@ def test_kernel_death_names_the_existing_latch(live_daemon, session):
     httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
     r = session.run("import os; os._exit(1)", timeout_s=10)
     assert "already stopped by cli" in r.error
+
+
+def test_kernel_stop_over_operator_latch_cannot_resume_it(live_daemon, session):
+    url, app = live_daemon
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    r = session.run(
+        "r = robot._json('POST', '/stop')\n"
+        "print(robot._json('POST', '/resume', json={'stop_id': r['stop_id']})['resumed'])"
+    )
+    assert r.stdout.strip() == "False"
+    assert app.state.ctl.stop_latched

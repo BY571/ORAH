@@ -102,6 +102,7 @@ class MotionController:
         self._halted = False  # stop latch, cleared only by resume()
         self._latch_reason = LATCHED
         self._latch_epoch = 0  # incremented by every stop, relax and watchdog trip
+        self._resumable_epoch: int | None = None  # epoch of a stop that set a free latch
         self._latched_by: str | None = None
         self._relaxing = False
         self._last_beat = time.monotonic()
@@ -162,6 +163,8 @@ class MotionController:
         self._latch_reason = reason
         self._latch_epoch += 1
         self._latched_by = by
+        # a stop on top of an existing latch gets no resumable id: it cannot clear that latch
+        self._resumable_epoch = self._latch_epoch if not already else None
         return self._latch_epoch, already, previous
 
     def stop(self, by: str | None = None) -> tuple[int, bool, str | None]:
@@ -188,11 +191,14 @@ class MotionController:
     def resume(self, stop_id: int | None = None) -> bool:
         """Clear the stop latch so moves are accepted again.
 
-        With `stop_id`, clear only if no stop, relax or watchdog trip happened since that
-        stop; returns False (latch kept) otherwise. Without it, clear unconditionally.
+        With `stop_id`, clear only if that stop set the latch (it was not already latched)
+        and no stop, relax or watchdog trip happened since; returns False (latch kept)
+        otherwise. Without it, clear unconditionally.
         """
         with self._state:
-            if stop_id is not None and self._halted and stop_id != self._latch_epoch:
+            if self._halted and stop_id is not None and not (
+                stop_id == self._resumable_epoch == self._latch_epoch
+            ):
                 return False
             self._halted = False
             self._latched_by = None
