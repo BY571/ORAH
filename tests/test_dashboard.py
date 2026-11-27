@@ -20,10 +20,20 @@ class FakeOperator:
     def __init__(self, latched=False):
         self.calls = []
         self.latched = latched
+        self.state_calls = 0
+        self.block_state = None  # a threading.Event: state() waits on it when set
+        self.run_id = None
+        self.ended = []
 
     def state(self):
+        self.state_calls += 1
+        if self.block_state is not None:
+            self.block_state.wait(10)
         return {"stop_latched": self.latched, "latched_by": "cli" if self.latched else None,
-                "joints": {}}
+                "joints": {"shoulder_pan": float(self.state_calls)}, "moving": False}
+
+    def end_run(self, verdict):
+        self.ended.append((self.run_id, verdict))
 
     def stop(self):
         self.calls.append("stop")
@@ -56,6 +66,20 @@ class ScriptedEngine:
         self.tasks.append(task)
         self.script(self)
 
+    # the engine's order: the opening event first, then the gate wait
+    def ask(self, plan):
+        self.emit("inference_requested", {"plan": plan})
+        self.emit("phase", {"phase": "awaiting_acceptance"})
+        return self.gate.wait_acceptance(plan)
+
+    def judging(self, n=1):
+        self.emit("phase", {"phase": "judging"})
+        return self.gate.judge("task", n)
+
+    def pause(self, reason):
+        self.emit("phase", {"phase": "paused", "reason": reason})
+        return self.gate.wait_operator(reason)
+
     def cancel(self):
         self.cancelled.set()
 
@@ -87,6 +111,11 @@ def wait_idle(client, timeout=5.0):
             return
         time.sleep(0.02)
     raise AssertionError("the run did not finish in time")
+
+
+def opened(client, kind):
+    """seq of the event that opened the current wait of `kind` (what the page posts)."""
+    return client.get("/api/state").json()["open"][kind]
 
 
 def wait_for(cond, timeout=3.0):
@@ -169,8 +198,7 @@ def test_start_run_and_stream_events(tmp_path):
 
 def test_second_run_conflicts(tmp_path):
     def script(e):
-        e.emit("phase", {"phase": "awaiting_acceptance"})
-        e.out["answer"] = e.gate.wait_acceptance("plan")
+        e.out["answer"] = e.ask("plan")
 
     client, engines = make(tmp_path, script)
     assert client.post("/api/runs", json={"task": "a"}, headers=OWN).status_code == 200
@@ -196,33 +224,39 @@ def test_run_refused_while_arm_is_stopped(tmp_path):
 
 def test_accept_unblocks_gate(tmp_path):
     def script(e):
-        e.emit("phase", {"phase": "awaiting_acceptance"})
-        e.out["answer"] = e.gate.wait_acceptance("grab, lift, drop")
+        e.out["answer"] = e.ask("grab, lift, drop")
 
     client, engines = make(tmp_path, script)
     # nothing is waiting yet: refused instead of being stored for later
-    assert client.post("/api/accept", headers=OWN).status_code == 409
+    assert client.post("/api/accept", json={"seq": 1}, headers=OWN).status_code == 409
     client.post("/api/runs", json={"task": "a"}, headers=OWN)
     wait_for(lambda: engines and engines[0].gate.waiting == "acceptance")
     assert client.get("/api/state").json()["waiting"] == "acceptance"
-    assert client.post("/api/accept", headers=OWN).status_code == 200
+    seq = opened(client, "acceptance")
+    # a verdict is not an acceptance: the gate kind must match
+    assert client.post("/api/verdict", json={"seq": seq, "solved": True},
+                       headers=OWN).status_code == 409
+    assert client.post("/api/accept", json={"seq": seq}, headers=OWN).status_code == 200
     wait_idle(client)
     assert engines[0].out["answer"] == ("accept", None)
-    # a verdict is not an acceptance: the gate kind must match
-    assert client.post("/api/verdict", json={"solved": True}, headers=OWN).status_code == 409
+    # a second click on the same request is stale
+    r = client.post("/api/accept", json={"seq": seq}, headers=OWN)
+    assert r.status_code == 409 and "stale" in r.json()["detail"]
 
 
 def test_reject_note_reaches_engine(tmp_path):
     def script(e):
-        e.out["answers"] = [e.gate.wait_acceptance("p1"), e.gate.wait_acceptance("p2")]
+        e.out["answers"] = [e.ask("p1"), e.ask("p2")]
 
     client, engines = make(tmp_path, script)
     client.post("/api/runs", json={"task": "a"}, headers=OWN)
     wait_for(lambda: engines and engines[0].gate.waiting == "acceptance")
-    assert client.post("/api/reject", json={"note": "move the bin left first"},
+    first = opened(client, "acceptance")
+    assert client.post("/api/reject", json={"seq": first, "note": "move the bin left first"},
                        headers=OWN).status_code == 200
-    wait_for(lambda: engines[0].gate.waiting == "acceptance")
-    client.post("/api/reject", json={"note": "   "}, headers=OWN)
+    wait_for(lambda: opened(client, "acceptance") not in (None, first))
+    client.post("/api/reject", json={"seq": opened(client, "acceptance"), "note": "   "},
+                headers=OWN)
     wait_idle(client)
     assert engines[0].out["answers"] == [("reject", "move the bin left first"),
                                          ("reject", "rejected by the operator")]
@@ -230,14 +264,13 @@ def test_reject_note_reaches_engine(tmp_path):
 
 def test_human_verdict_via_api(tmp_path):
     def script(e):
-        e.emit("phase", {"phase": "judging"})
-        e.out["v"] = e.gate.judge("task", 1)
+        e.out["v"] = e.judging(1)
 
     client, engines = make(tmp_path, script)
     client.post("/api/runs", json={"task": "a"}, headers=OWN)
     wait_for(lambda: engines and engines[0].gate.waiting == "judge")
-    r = client.post("/api/verdict", json={"solved": False, "note": "cube on the rim"},
-                    headers=OWN)
+    r = client.post("/api/verdict", json={"seq": opened(client, "judge"), "solved": False,
+                                          "note": "cube on the rim"}, headers=OWN)
     assert r.status_code == 200
     wait_idle(client)
     assert engines[0].out["v"] == {"solved": False, "note": "cube on the rim", "judge": "human"}
@@ -245,9 +278,9 @@ def test_human_verdict_via_api(tmp_path):
 
 def test_end_releases_every_wait_and_cancels(tmp_path):
     def script(e):
-        e.out["a"] = e.gate.wait_acceptance("p")
-        e.out["o"] = e.gate.wait_operator("explore step limit reached")
-        e.out["j"] = e.gate.judge("t", 1)
+        e.out["a"] = e.ask("p")
+        e.out["o"] = e.pause("explore step limit reached")
+        e.out["j"] = e.judging(1)
 
     client, engines = make(tmp_path, script)
     client.post("/api/runs", json={"task": "a"}, headers=OWN)
@@ -273,8 +306,7 @@ def test_stop_and_resume_proxy_as_operator(live_daemon, tmp_path):
     cfg.daemon.port = int(url.rsplit(":", 1)[1])
 
     def script(e):
-        e.emit("phase", {"phase": "paused", "reason": "the arm was stopped"})
-        e.out["o"] = e.gate.wait_operator("the arm was stopped")
+        e.out["o"] = e.pause("the arm was stopped during run_python (by dashboard)")
 
     from orah.dashboard.app import create_dashboard
 
@@ -285,27 +317,34 @@ def test_stop_and_resume_proxy_as_operator(live_daemon, tmp_path):
         return engines[-1]
 
     # no operator injected: the dashboard talks to orahd itself as client "dashboard"
-    app = create_dashboard(cfg, factory, runs_dir=tmp_path / "runs", port=8766)
-    client = TestClient(app, base_url=BASE)
+    app = create_dashboard(cfg, factory, runs_dir=tmp_path / "runs", port=8766,
+                           arm_poll_s=0.05)
 
     def daemon_state():
         return httpx.get(url + "/state").json()
 
-    assert client.post("/api/stop", headers=OWN).status_code == 200
-    st = daemon_state()
-    assert st["stop_latched"] is True and st["latched_by"] == "dashboard"
-    assert client.get("/api/state").json()["arm"]["stop_latched"] is True
-    # a resume as an agent client would be refused (R31); as "dashboard" it clears the latch
-    assert client.post("/api/resume", headers=OWN).status_code == 200
-    assert daemon_state()["stop_latched"] is False
+    with TestClient(app, base_url=BASE) as client:
+        assert client.post("/api/stop", headers=OWN).status_code == 200
+        st = daemon_state()
+        assert st["stop_latched"] is True and st["latched_by"] == "dashboard"
+        wait_for(lambda: (client.get("/api/state").json()["arm"] or {}).get("stop_latched"))
+        # a resume as an agent client would be refused (R31); as "dashboard" it clears it
+        assert client.post("/api/resume", headers=OWN).status_code == 200
+        assert daemon_state()["stop_latched"] is False
 
-    # a run paused on the operator continues when Resume is pressed
-    client.post("/api/runs", json={"task": "a"}, headers=OWN)
-    wait_for(lambda: engines and engines[0].gate.waiting == "operator")
-    r = client.post("/api/resume", headers=OWN)
-    assert r.json()["continued"] is True
-    wait_idle(client)
-    assert engines[0].out["o"] == "continue"
+        # an arm-stop pause: Continue is refused while the arm is stopped, Resume continues
+        client.post("/api/runs", json={"task": "a"}, headers=OWN)
+        wait_for(lambda: engines and engines[0].gate.waiting == "operator")
+        client.post("/api/stop", headers=OWN)
+        seq = opened(client, "operator")
+        r = client.post("/api/continue", json={"seq": seq}, headers=OWN)
+        assert r.status_code == 409 and "press Resume first" in r.json()["detail"]
+        assert engines[0].gate.waiting == "operator"
+        r = client.post("/api/resume", headers=OWN)
+        assert r.json()["continued"] is True
+        wait_idle(client)
+        assert engines[0].out["o"] == "continue"
+        assert daemon_state()["stop_latched"] is False
 
 
 def _write_run(runs, run_id, task, started, timing=None, solved=None):
@@ -421,3 +460,283 @@ def test_engine_failure_is_reported_as_event(tmp_path):
     errs = [e["data"]["message"] for e in evs if e["kind"] == "error"]
     assert errs and "RuntimeError: kernel died" in errs[0]
     assert engines[0].closed
+
+
+# ---- review fix round 1 ------------------------------------------------------------------
+
+
+def test_stale_answer_does_not_reach_a_newer_wait(tmp_path):
+    """R39: an answer carries the seq of the event that opened its wait."""
+    def script(e):
+        e.out["answers"] = [e.ask("p1"), e.ask("p2")]
+
+    client, engines = make(tmp_path, script)
+    client.post("/api/runs", json={"task": "a"}, headers=OWN)
+    wait_for(lambda: engines and engines[0].gate.waiting == "acceptance")
+    old = opened(client, "acceptance")
+    assert client.post("/api/reject", json={"seq": old, "note": "n"},
+                       headers=OWN).status_code == 200
+    wait_for(lambda: opened(client, "acceptance") not in (None, old)
+             and engines[0].gate.waiting == "acceptance")
+    # a late or repeated click from the first request (e.g. a second tab) must not accept p2
+    r = client.post("/api/accept", json={"seq": old}, headers=OWN)
+    assert r.status_code == 409 and "stale" in r.json()["detail"]
+    assert client.post("/api/accept", json={}, headers=OWN).status_code == 409  # no seq
+    time.sleep(0.1)
+    assert engines[0].gate.waiting == "acceptance"
+    assert len(engines[0].out.get("answers", [])) == 0
+    client.post("/api/end", headers=OWN)
+    wait_idle(client)
+    assert engines[0].out["answers"] == [("reject", "n"), ("end", None)]
+
+
+def test_step_limit_pause_needs_continue_not_resume(tmp_path):
+    """R40: Resume only resumes the arm; a step-limit pause waits for Continue."""
+    from orah.agent.engine import STEP_LIMIT_REASON
+
+    def script(e):
+        e.out["o"] = e.pause(STEP_LIMIT_REASON)
+
+    op = FakeOperator()
+    client, engines = make(tmp_path, script, operator=op)
+    client.post("/api/runs", json={"task": "a"}, headers=OWN)
+    wait_for(lambda: engines and engines[0].gate.waiting == "operator")
+    r = client.post("/api/resume", headers=OWN)
+    assert r.status_code == 200 and r.json()["continued"] is False
+    assert op.calls == ["resume"]
+    time.sleep(0.1)
+    assert engines[0].gate.waiting == "operator"
+    seq = opened(client, "operator")
+    assert client.post("/api/continue", json={"seq": seq}, headers=OWN).status_code == 200
+    wait_idle(client)
+    assert engines[0].out["o"] == "continue"
+    assert op.calls == ["resume"]  # Continue never touches the arm
+
+
+def test_continue_refused_while_arm_stopped(tmp_path):
+    def script(e):
+        e.out["o"] = e.pause("the arm was stopped during run_python (by cli)")
+
+    op = FakeOperator()
+    client, engines = make(tmp_path, script, operator=op)
+    client.post("/api/runs", json={"task": "a"}, headers=OWN)
+    wait_for(lambda: engines and engines[0].gate.waiting == "operator")
+    op.latched = True
+    seq = opened(client, "operator")
+    r = client.post("/api/continue", json={"seq": seq}, headers=OWN)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the arm is stopped, press Resume first"
+    assert engines[0].gate.waiting == "operator"
+    client.post("/api/end", headers=OWN)
+    wait_idle(client)
+    assert engines[0].out["o"] == "end"
+
+
+def test_arm_state_is_polled_once_and_pushed(tmp_path):
+    op = FakeOperator()
+    client, _ = make(tmp_path, lambda e: None, operator=op, arm_poll_s=0.05)
+    with client:
+        wait_for(lambda: client.get("/api/state").json()["arm"] is not None)
+        calls = op.state_calls
+        for _ in range(20):  # /api/state serves the cached value
+            client.get("/api/state")
+        assert op.state_calls - calls < 5  # only the background poller calls orahd
+        op.latched = True
+        box = {}
+
+        def reader():
+            with client.stream("GET", "/api/events") as r:
+                named = None
+                for line in r.iter_lines():
+                    if line.startswith("event: "):
+                        named = line[7:]
+                    elif line.startswith("data: ") and named == "arm":
+                        arm = json.loads(line[6:])
+                        if arm.get("stop_latched"):
+                            box["arm"] = arm
+                            return
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        t.join(3)
+        assert box.get("arm", {}).get("latched_by") == "cli"
+        assert "joints" not in box["arm"]  # only the fields the page shows
+
+
+def test_stop_does_not_queue_behind_blocked_requests(tmp_path):
+    op = FakeOperator()
+    client, _ = make(tmp_path, lambda e: None, operator=op, arm_poll_s=60)
+    with client:
+        op.block_state = threading.Event()
+        workers = [threading.Thread(target=lambda: client.post(
+            "/api/runs", json={"task": "a"}, headers=OWN), daemon=True) for _ in range(45)]
+        for w in workers:
+            w.start()
+        time.sleep(0.5)  # the worker thread pool is now full of requests blocked on orahd
+        box = {}
+
+        def stopper():
+            box["r"] = client.post("/api/stop", headers=OWN)
+
+        t = threading.Thread(target=stopper, daemon=True)
+        t0 = time.monotonic()
+        t.start()
+        t.join(3)
+        took = time.monotonic() - t0
+        op.block_state.set()
+        for w in workers:
+            w.join(10)
+        assert "r" in box and box["r"].status_code == 200, f"stop took {took:.1f} s"
+        assert op.calls[0] == "stop"
+        wait_idle(client)
+
+
+def test_server_exit_with_open_stream_ends_hung_run(tmp_path):
+    """An open SSE tab must not block exit; a run whose engine never returns gets its arm
+    stopped, its kernel closed and is ended in orahd as the operator."""
+    import socket
+
+    import httpx
+
+    from orah.dashboard.app import create_dashboard, make_server
+
+    hang = threading.Event()
+
+    def script(e):
+        e.emit("phase", {"phase": "explore"})
+        hang.wait(30)  # a model call that never returns; ignores cancel
+
+    engines = []
+
+    def factory(gate, on_event, judge):
+        engines.append(ScriptedEngine(gate, on_event, judge, script))
+        return engines[-1]
+
+    op = FakeOperator()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = create_dashboard(daemon_config(), factory, operator=op, runs_dir=tmp_path / "runs",
+                           port=port, end_join_s=0.5)
+    server = make_server(app, "127.0.0.1", port, log_level="error")
+    srv = threading.Thread(target=server.run, daemon=True)
+    srv.start()
+    wait_for(lambda: server.started, 10)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        assert httpx.post(base + "/api/runs", json={"task": "a"}).status_code == 200
+        wait_for(lambda: engines and engines[0].phase == "explore")
+        streamed = threading.Event()
+
+        def tab():
+            with httpx.stream("GET", base + "/api/events", timeout=None) as r:
+                for _ in r.iter_lines():
+                    streamed.set()
+
+        reader = threading.Thread(target=tab, daemon=True)
+        reader.start()
+        assert streamed.wait(3)
+        server.handle_exit(2, None)  # SIGINT
+        srv.join(8)
+        assert not srv.is_alive(), "server did not exit with an SSE tab open"
+        e = engines[0]
+        assert e.cancelled.is_set()
+        assert op.calls == ["stop"]
+        assert e.closed
+        assert op.ended == [(e.run_id, {"solved": None, "note": "interrupted: dashboard exit"})]
+    finally:
+        hang.set()
+        server.should_exit = True
+
+
+def test_event_log_is_bounded_with_marker(tmp_path):
+    def script(e):
+        for i in range(30):
+            e.emit("assistant_text", {"text": f"t{i}"})
+
+    client, _ = make(tmp_path, script, max_events=10)
+    client.post("/api/runs", json={"task": "a"}, headers=OWN)
+    wait_idle(client)
+    evs = read_events(client)
+    assert evs[0]["kind"] == "truncated"
+    assert evs[0]["data"]["dropped"] == 32 - 10  # run + 30 texts + closed, 10 kept
+    assert len(evs) == 11 and evs[-1]["kind"] == "closed"
+    assert [e["seq"] for e in evs[1:]] == list(range(evs[1]["seq"], evs[1]["seq"] + 10))
+
+
+def test_history_tolerates_bad_attempts(tmp_path):
+    runs = tmp_path / "runs"
+    _write_run(runs, "r1", "x", "2026-11-27T12:00:00",
+               {"explore_s": 1.0, "first_request_s": None, "attempts": 5})
+    _write_run(runs, "r2", "x", "2026-11-27T13:00:00",
+               {"explore_s": "fast", "attempts": [1, {"inference_s": True, "solved": True}]})
+    client, _ = make(tmp_path, lambda e: None)
+    rows = client.get("/api/history", params={"task": "x"}).json()["runs"]
+    assert [r["attempts"] for r in rows] == [[], [{"inference_s": None, "solved": True}]]
+    assert rows[1]["explore_s"] is None
+
+
+def test_csp_header(tmp_path):
+    client, _ = make(tmp_path, lambda e: None)
+    csp = client.get("/").headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
+    assert "unsafe-inline" not in csp
+
+
+def test_cli_factory_closes_what_it_built_when_construction_fails(tmp_path, monkeypatch):
+    import yaml
+    from typer.testing import CliRunner
+
+    import orah.dashboard.app as dash
+    import orah.models
+    import orah.sdk
+    import orah.session
+    from orah.cli import app as cli
+
+    log = []
+
+    class Client:
+        def __init__(self, url, *a, client=None, **k):
+            self.name = type(self).__name__
+
+        def close(self):
+            log.append(f"close {self.name}")
+
+    class Robot(Client):
+        pass
+
+    class Cameras(Client):
+        pass
+
+    class Session:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            log.append("start session")
+
+        def shutdown(self):
+            log.append("shutdown session")
+
+    class BrokenEngine:
+        def __init__(self, *a, **k):
+            raise RuntimeError("engine would not build")
+
+    import orah.agent.engine
+
+    captured = {}
+    monkeypatch.setattr(orah.agent.engine, "RunEngine", BrokenEngine)
+    monkeypatch.setattr(orah.models, "make_model", lambda *a, **k: object())
+    monkeypatch.setattr(orah.sdk, "Robot", Robot)
+    monkeypatch.setattr(orah.sdk, "Cameras", Cameras)
+    monkeypatch.setattr(orah.session, "CodeSession", Session)
+    monkeypatch.setattr(dash, "create_dashboard",
+                        lambda cfg, factory, **k: captured.setdefault("factory", factory))
+    monkeypatch.setattr(dash, "serve_dashboard", lambda *a, **k: None)
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump(daemon_config().model_dump(mode="json")))
+    res = CliRunner().invoke(cli, ["dashboard", "--config", str(cfg_path)])
+    assert res.exit_code == 0, res.output
+    with pytest.raises(RuntimeError, match="engine would not build"):
+        captured["factory"](object(), lambda ev: None, "human")
+    assert log == ["start session", "shutdown session", "close Cameras", "close Robot"]

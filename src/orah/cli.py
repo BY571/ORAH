@@ -270,12 +270,10 @@ def dashboard(
     config: Path | None = ConfigOpt,
 ) -> None:
     """Local web dashboard: give a task, follow the agent, accept, judge and track timing."""
-    import uvicorn
-
     from orah import paths
     from orah.agent.engine import RunEngine, drop_env_for
     from orah.config import ConfigError, load_config
-    from orah.dashboard import create_dashboard
+    from orah.dashboard.app import create_dashboard, serve_dashboard
     from orah.library import Library
     from orah.models import make_model
     from orah.sdk import Cameras, Robot
@@ -305,27 +303,34 @@ def dashboard(
 
     def engine_factory(gate, on_event, judge):
         # fresh model clients, SDK clients and code session for every run (a shut-down
-        # CodeSession cannot be reused)
-        model = make_model(cfg.agents[agent])
-        critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
-        robot, cams = Robot(url, client="agent"), Cameras(url, client="agent")
-        session = CodeSession(url, None, drop_env=drop_env_for(cfg))
-        library = Library(paths.library_dir())
+        # CodeSession cannot be reused); whatever was built is closed if a later step fails
+        made: list = []
         try:
+            model = make_model(cfg.agents[agent])
+            critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
+            robot = Robot(url, client="agent")
+            made.append(robot)
+            cams = Cameras(url, client="agent")
+            made.append(cams)
+            session = CodeSession(url, None, drop_env=drop_env_for(cfg))
+            made.append(session)
             session.start()
+            library = Library(paths.library_dir())
+
+            def tools_factory(run_id: str):
+                return build_tools(ToolContext(robot, cams, session, library, cfg, run_id))
+
+            return _DashboardRun(cfg, model, critic, tools_factory, session, robot, cams,
+                                 library, gate, judge, on_event, max_steps,
+                                 explore_steps=explore_steps, agent_name=agent)
         except BaseException:
-            session.shutdown()
-            robot.close()
-            cams.close()
+            for obj in reversed(made):
+                try:
+                    (obj.shutdown if isinstance(obj, CodeSession) else obj.close)()
+                except Exception:  # noqa: BLE001, S110 - best effort; the original error wins
+                    pass
             raise
-
-        def tools_factory(run_id: str):
-            return build_tools(ToolContext(robot, cams, session, library, cfg, run_id))
-
-        return _DashboardRun(cfg, model, critic, tools_factory, session, robot, cams, library,
-                             gate, judge, on_event, max_steps, explore_steps=explore_steps,
-                             agent_name=agent)
 
     web = create_dashboard(cfg, engine_factory, host=host, port=port)
     typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
-    uvicorn.run(web, host=host, port=port, log_level="warning")
+    serve_dashboard(web, host, port)

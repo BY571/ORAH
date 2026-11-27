@@ -234,7 +234,7 @@ function actionPanel(label, title) {
   return a;
 }
 
-function showAcceptance(plan) {
+function showAcceptance(plan, seq) {
   const a = actionPanel("inference requested", "Reset the scene, then accept or reject.");
   a.appendChild(el("p", "plan", plan || "(no plan given)"));
   const note = el("textarea");
@@ -243,15 +243,15 @@ function showAcceptance(plan) {
   const row = el("div", "row");
   const acc = el("button", "primary", "Accept");
   acc.type = "button";
-  acc.onclick = () => post("/api/accept", null, "accepted, inference starts");
+  acc.onclick = () => post("/api/accept", { seq }, "accepted, inference starts");
   const rej = el("button", "ghost", "Reject with note");
   rej.type = "button";
-  rej.onclick = () => post("/api/reject", { note: note.value }, "rejected, back to explore");
+  rej.onclick = () => post("/api/reject", { seq, note: note.value }, "rejected, back to explore");
   row.append(acc, rej);
   a.appendChild(row);
 }
 
-function showJudging() {
+function showJudging(seq) {
   if (run.judge === "critic") {
     actionPanel(`attempt ${run.attempt}`, "The critic is judging the attempt.");
     return;
@@ -265,7 +265,7 @@ function showJudging() {
   const mk = (text, solved, cls) => {
     const b = el("button", cls, text);
     b.type = "button";
-    b.onclick = () => post("/api/verdict", { solved, note: note.value }, "verdict sent");
+    b.onclick = () => post("/api/verdict", { seq, solved, note: note.value }, "verdict sent");
     return b;
   };
   row.append(mk("Solved", true, "primary"), mk("Not solved", false, "ghost"),
@@ -273,17 +273,20 @@ function showJudging() {
   a.appendChild(row);
 }
 
-function showPaused(reason) {
+// Continue (more explore steps) and Resume (the arm) are separate acts (R40)
+function showPaused(reason, seq) {
   const stepLimit = reason === STEP_LIMIT_REASON;
   const a = actionPanel("paused", stepLimit ? "The agent used its explore steps."
                                             : "The arm is stopped.");
   a.appendChild(el("p", "", stepLimit
     ? "Grant another round of explore steps, or end the run."
-    : `${reason}. Make the scene safe, then press Resume; the agent continues.`));
+    : `${reason}. Make the scene safe, then press Resume: the arm may move again and the agent carries on.`));
   const row = el("div", "row");
   const go = el("button", "primary", stepLimit ? "Continue exploring" : "Resume");
   go.type = "button";
-  go.onclick = () => post("/api/resume", null, stepLimit ? "continuing" : "resumed");
+  go.onclick = stepLimit
+    ? () => post("/api/continue", { seq }, "continuing")
+    : () => post("/api/resume", null, "resumed");
   const end = el("button", "ghost", "End run");
   end.type = "button";
   end.onclick = endRun;
@@ -310,8 +313,8 @@ function handle(ev) {
       if (p === "inference") run.attempt += 1;
       setPhase(p);
       if (p === "awaiting_acceptance") { /* panel filled by inference_requested */ }
-      else if (p === "judging") showJudging();
-      else if (p === "paused") { run.pauseReason = d.reason || "paused"; showPaused(run.pauseReason); }
+      else if (p === "judging") showJudging(ev.seq);
+      else if (p === "paused") { run.pauseReason = d.reason || "paused"; showPaused(run.pauseReason, ev.seq); }
       else hideAction();
       if (p === "done") {
         const body = addStep("over", "end", "over");
@@ -346,10 +349,15 @@ function handle(ev) {
       const body = addStep("ask", "ask", "ask");
       body.appendChild(el("div", "head", "requests an inference attempt"));
       body.appendChild(el("p", "plan", d.plan));
-      showAcceptance(d.plan);
+      showAcceptance(d.plan, ev.seq);
       break;
     }
     case "verdict": onVerdict(d); break;
+    case "truncated": {
+      const body = addStep("note", "note");
+      body.appendChild(el("p", "result", `${d.dropped} earlier events are not shown (the log keeps the latest)`));
+      break;
+    }
     case "error": {
       const body = addStep("note", "note");
       body.appendChild(el("p", "result", d.message));
@@ -383,6 +391,10 @@ function connect() {
     renderTimers();
     setTimeout(() => { live = true; }, 300);
   });
+  es.addEventListener("arm", (m) => {
+    try { showArm(JSON.parse(m.data)); } catch (err) { console.error(err); }
+  });
+  es.onerror = () => { $("armline").textContent = "dashboard · reconnecting"; };
   es.onmessage = (m) => {
     try { handle(JSON.parse(m.data)); } catch (err) { console.error(err); }
   };
@@ -408,7 +420,6 @@ async function post(path, body, ok) {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { flash(data.detail || `failed (${r.status})`); return null; }
     if (ok) flash(ok);
-    pollState();
     return data;
   } catch (err) {
     flash("dashboard not reachable");
@@ -438,25 +449,21 @@ $("history-task").onchange = (e) => { historyTask = e.target.value; loadHistory(
 
 // ---- arm state --------------------------------------------------------------------------
 
-async function pollState() {
-  try {
-    const s = await (await fetch("/api/state")).json();
-    const arm = s.arm || {};
-    const line = $("armline");
-    if (arm.error) {
-      line.textContent = "orahd · not reachable";
-      line.classList.remove("held");
-    } else if (arm.stop_latched) {
-      line.textContent = `arm · stopped by ${arm.latched_by || "unknown"} · holding`;
-      line.classList.add("held");
-    } else {
-      line.textContent = `arm · ready${arm.moving ? " · moving" : ""}`;
-      line.classList.remove("held");
-    }
-    $("resume").classList.toggle("strong", !!arm.stop_latched);
-  } catch (err) {
-    $("armline").textContent = "dashboard · not reachable";
+// pushed by the server (it polls orahd once a second) as `event: arm` on the stream
+function showArm(arm) {
+  const line = $("armline");
+  arm = arm || {};
+  if (arm.error) {
+    line.textContent = "orahd · not reachable";
+    line.classList.remove("held");
+  } else if (arm.stop_latched) {
+    line.textContent = `arm · stopped by ${arm.latched_by || "unknown"} · holding`;
+    line.classList.add("held");
+  } else {
+    line.textContent = `arm · ready${arm.moving ? " · moving" : ""}`;
+    line.classList.remove("held");
   }
+  $("resume").classList.toggle("strong", !!arm.stop_latched);
 }
 
 // ---- history ----------------------------------------------------------------------------
@@ -576,7 +583,5 @@ run = freshRun();
 setPhase("idle");
 renderTimers();
 setInterval(renderTimers, 100);
-setInterval(pollState, 2000);
-pollState();
 loadHistory();
 connect();

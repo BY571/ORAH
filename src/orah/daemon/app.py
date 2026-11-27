@@ -21,7 +21,6 @@ daemon is bound to a loopback address the `Host` header must be localhost, 127.0
 
 import asyncio
 import contextlib
-import ipaddress
 import json
 import sys
 import threading
@@ -46,6 +45,7 @@ from orah.motion import (
     MoveResult,
     controller_limits,
 )
+from orah.netguard import LOOPBACK_HOSTS, host_name, is_loopback
 from orah.runlog import RunLogger
 from orah.safety import Envelope
 
@@ -109,24 +109,7 @@ class Ctx:
 
 
 OK = {"ok": True}
-_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 CAMERA_CLOSE_WAIT_S = 1.0
-
-
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
-    except ValueError:
-        return False
-
-
-def _host_name(header: str) -> str:
-    """Host header without its port; IPv6 keeps its brackets."""
-    if header.startswith("["):
-        return header[: header.find("]") + 1]
-    return header.rsplit(":", 1)[0] if header.count(":") == 1 else header
 
 
 def _warn(msg: str) -> None:
@@ -161,7 +144,7 @@ def create_app(
     ctl = MotionController(
         arm, envelope, kin, cfg.robot, cfg.daemon.heartbeat_timeout_s, tick_s=tick_s
     )
-    check_host = _is_loopback(bind_host if bind_host is not None else cfg.daemon.host)
+    check_host = is_loopback(bind_host if bind_host is not None else cfg.daemon.host)
     control_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orahd-control")
     cam_locks = {name: threading.Lock() for name in cameras}  # one grab at a time per camera
 
@@ -222,8 +205,8 @@ def create_app(
                 status_code=403,
             )
         if check_host:
-            host = _host_name(request.headers.get("host", ""))
-            if host not in _LOOPBACK_HOSTS:
+            host = host_name(request.headers.get("host", ""))
+            if host not in LOOPBACK_HOSTS:
                 return JSONResponse(
                     {"detail": f"refused: Host {host!r} is not localhost, 127.0.0.1 or [::1]; "
                      "bind daemon.host to a non-loopback address to serve other hosts"},
