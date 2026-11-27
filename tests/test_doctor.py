@@ -1,37 +1,11 @@
 import pytest
+from conftest import DAEMON_HOME, daemon_config
 
 from orah import doctor
 from orah.backends.base import CameraError
 from orah.backends.fake import FakeArm, FakeCamera
 from orah.config import OrahConfig
-
-DAEMON_HOME = {
-    "shoulder_pan": 0.0,
-    "shoulder_lift": -50.0,
-    "elbow_flex": 50.0,
-    "wrist_flex": 0.0,
-    "wrist_roll": 0.0,
-    "gripper": 0.0,
-}
-
-
-def daemon_config(**robot_over) -> OrahConfig:
-    robot = {
-        "backend": "fake",
-        "port": "/dev/ttyFAKE0",
-        "robot_id": "test",
-        "workspace": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "z": (-0.5, 0.5)},
-        "home": DAEMON_HOME,
-    }
-    robot.update(robot_over)
-    return OrahConfig.model_validate(
-        {
-            "agents": {"a": {"kind": "api", "provider": "anthropic", "model": "m", "key_env": "K"}},
-            "default_agent": "a",
-            "robot": robot,
-            "cameras": {},
-        }
-    )
+from orah.doctor import HttpResult
 
 
 def _cfg(cameras=None, agents=None, **robot) -> OrahConfig:
@@ -106,7 +80,7 @@ def test_doctor_uses_health_when_daemon_running():
 
     def get(url, timeout):
         seen.append(url)
-        return 200
+        return HttpResult(200, b'{"ok": true, "moving": false}')
 
     cfg = _cfg()
     checks = _run(cfg, http_get=get, arm_factory=lambda rc: FakeArm(initial=DAEMON_HOME))
@@ -174,3 +148,73 @@ def test_cli_doctor_exit_codes(tmp_path, monkeypatch):
     monkeypatch.delenv("K")
     bad = runner.invoke(app, ["doctor", "--config", str(cfg)])
     assert bad.exit_code == 1
+
+
+def _daemon(routes):
+    def get(url, timeout):
+        for suffix, result in routes.items():
+            if url.endswith(suffix):
+                return result
+        raise ConnectionError("refused")
+
+    return get
+
+
+class _Boom(FakeCamera):
+    def open(self):
+        raise AssertionError("must not open a camera device while orahd runs")
+
+
+def _arm_boom(rc):
+    raise AssertionError("must not open the arm while orahd runs")
+
+
+UP = HttpResult(200, b'{"ok": true, "moving": false}')
+
+
+def test_doctor_cameras_checked_through_daemon_when_up():
+    get = _daemon({"/health": UP, "/cameras": HttpResult(200, b'{"cameras": ["wrist", "overview"]}'),
+                   "/wrist/frame": HttpResult(200, b"jpeg"),
+                   "/overview/frame": HttpResult(503, b'{"camera": "overview", "error": "unplugged"}')})
+    checks = _run(_cfg(), http_get=get, camera_factory=lambda n, c: _Boom(n), arm_factory=_arm_boom)
+    assert checks["camera wrist grabs a frame"].ok
+    c = checks["camera overview grabs a frame"]
+    assert not c.ok and "unplugged" in c.detail
+
+
+def test_doctor_camera_unknown_to_daemon_fails():
+    get = _daemon({"/health": UP, "/cameras": HttpResult(200, b'{"cameras": ["wrist"]}'),
+                   "/wrist/frame": HttpResult(200, b"jpeg")})
+    checks = _run(_cfg(), http_get=get, camera_factory=lambda n, c: _Boom(n))
+    assert not checks["camera overview grabs a frame"].ok
+
+
+def test_doctor_daemon_403_means_present_and_detail_is_shown():
+    refusal = HttpResult(403, b'{"detail": "refused: Host \'x\' is not localhost"}')
+    checks = _run(_cfg(), http_get=_daemon({"/health": refusal}), arm_factory=_arm_boom,
+                  camera_factory=lambda n, c: _Boom(n))
+    c = checks["arm connects"]
+    assert "403" in c.detail and "refused: Host" in c.detail
+    assert "not checked" in checks["camera wrist grabs a frame"].detail
+
+
+def test_doctor_health_ok_false_is_not_healthy():
+    bad = HttpResult(200, b'{"ok": false}')
+    checks = _run(_cfg(), http_get=_daemon({"/health": bad}), arm_factory=_arm_boom)
+    c = checks["arm connects"]
+    assert not c.ok and not c.warning and "ok=False" in c.detail
+
+
+def test_doctor_foreign_service_on_port_is_not_the_daemon():
+    other = HttpResult(200, b"<html>hello</html>")
+    checks = _run(_cfg(), http_get=_daemon({"/health": other}))
+    assert checks["arm connects"].ok and "read 6 joints" in checks["arm connects"].detail
+
+
+def test_doctor_camera_unexpected_exception_is_a_failed_check():
+    class Weird(FakeCamera):
+        def grab(self):
+            raise ValueError("bad fourcc")
+
+    checks = _run(_cfg(), camera_factory=lambda n, c: Weird(n))
+    assert not checks["camera wrist grabs a frame"].ok

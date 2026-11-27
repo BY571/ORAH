@@ -1,6 +1,7 @@
 """`orah doctor`: verify a setup end to end without moving the arm."""
 
 import contextlib
+import json
 import os
 import tempfile
 from collections.abc import Callable, Mapping
@@ -11,7 +12,7 @@ import httpx
 import numpy as np
 
 from orah import paths
-from orah.backends import CameraError, make_arm, make_camera
+from orah.backends import make_arm, make_camera
 from orah.config import OrahConfig
 from orah.kinematics import Kinematics, urdf_joint_limits
 from orah.motion import controller_limits
@@ -35,17 +36,53 @@ class Check:
         return "warn" if self.warning else "FAIL"
 
 
-def _http_get(url: str, timeout: float) -> int:
-    """Status code of a GET; raises on connection errors and timeouts."""
-    return httpx.get(url, timeout=timeout).status_code
+@dataclass
+class HttpResult:
+    status: int
+    body: bytes = b""
 
 
-def _daemon_running(cfg: OrahConfig, http_get: Callable[[str, float], int]) -> bool:
-    url = f"http://{cfg.daemon.host}:{cfg.daemon.port}/health"
+def _http_get(url: str, timeout: float) -> HttpResult:
+    """A GET; raises on connection errors and timeouts, returns any HTTP answer."""
+    r = httpx.get(url, timeout=timeout)
+    return HttpResult(r.status_code, r.content)
+
+
+@dataclass
+class Daemon:
+    """What GET /health on the configured host and port said."""
+
+    state: str  # "up" (ok true), "refused" (orahd answered with an error), "bad", "absent"
+    detail: str
+    base: str
+
+    @property
+    def present(self) -> bool:
+        return self.state != "absent"
+
+
+def _json(body: bytes) -> dict:
     try:
-        return http_get(url, 0.5) == 200
-    except Exception:  # noqa: BLE001 diagnostics report any failure
-        return False
+        out = json.loads(body)
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+def _probe_daemon(cfg: OrahConfig, http_get: Callable[[str, float], HttpResult]) -> Daemon:
+    base = f"http://{cfg.daemon.host}:{cfg.daemon.port}"
+    try:
+        r = http_get(f"{base}/health", 0.5)
+    except Exception:  # noqa: BLE001 nothing listening is the normal case
+        return Daemon("absent", "", base)
+    data = _json(r.body)
+    if r.status == 200 and data.get("ok") is True:
+        return Daemon("up", f"orahd is running, answered {base}/health", base)
+    if r.status == 200 and "ok" in data:
+        return Daemon("bad", f"orahd answered {base}/health with ok={data['ok']!r}", base)
+    if r.status == 403 and "detail" in data:  # orahd's own refusal (Origin or Host check)
+        return Daemon("refused", f"orahd answered 403: {data['detail']}", base)
+    return Daemon("absent", "", base)  # something else on that port: not our daemon
 
 
 def calibration_file(cfg: OrahConfig) -> Path:
@@ -65,11 +102,12 @@ def _check_port(cfg: OrahConfig) -> Check:
     return Check("arm port exists", Path(port).exists(), port if Path(port).exists() else f"{port} not found")
 
 
-def _check_arm(cfg: OrahConfig, arm_factory, running: bool, http_get) -> Check:
+def _check_arm(cfg: OrahConfig, arm_factory, daemon: Daemon) -> Check:
     name = "arm connects"
-    if running:
-        url = f"http://{cfg.daemon.host}:{cfg.daemon.port}/health"
-        return Check(name, True, f"orahd is running, answered {url} (port not opened)")
+    if daemon.state == "up":
+        return Check(name, True, f"{daemon.detail} (port not opened)")
+    if daemon.present:  # the daemon owns the port even when it refuses us
+        return Check(name, False, f"{daemon.detail} (port not opened)", warning=daemon.state == "refused")
     arm = None
     try:
         arm = arm_factory(cfg.robot)
@@ -100,6 +138,36 @@ def _check_calibration(cfg: OrahConfig) -> Check:
     return Check(name, False, f"{path} not found; run `orah setup`")
 
 
+def _check_cameras_via_daemon(cfg: OrahConfig, daemon: Daemon, http_get) -> list[Check]:
+    """With orahd up it owns the devices: ask it instead of opening them."""
+    labels = {n: f"camera {n} grabs a frame" for n in cfg.cameras}
+    if daemon.state != "up":
+        return [Check(label, False, f"not checked, {daemon.detail}", warning=daemon.state == "refused")
+                for label in labels.values()]
+    try:
+        r = http_get(f"{daemon.base}/cameras", 3.0)
+        known = _json(r.body).get("cameras", []) if r.status == 200 else None
+    except Exception as exc:  # noqa: BLE001 diagnostics report any failure
+        return [Check(label, False, f"daemon /cameras failed: {exc}") for label in labels.values()]
+    if known is None:
+        return [Check(label, False, f"daemon /cameras answered {r.status}") for label in labels.values()]
+    out = []
+    for name, label in labels.items():
+        if name not in known:
+            out.append(Check(label, False, f"orahd does not serve camera {name!r} (has {known})"))
+            continue
+        try:
+            r = http_get(f"{daemon.base}/cameras/{name}/frame", 10.0)
+        except Exception as exc:  # noqa: BLE001 diagnostics report any failure
+            out.append(Check(label, False, f"via orahd: {exc}"))
+            continue
+        if r.status == 200 and r.body:
+            out.append(Check(label, True, "via orahd"))
+        else:
+            out.append(Check(label, False, f"via orahd: {_json(r.body).get('error') or r.status}"))
+    return out
+
+
 def _check_camera(name: str, cfg: OrahConfig, camera_factory) -> Check:
     label = f"camera {name} grabs a frame"
     cam = None
@@ -110,8 +178,8 @@ def _check_camera(name: str, cfg: OrahConfig, camera_factory) -> Check:
         if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.size == 0:
             return Check(label, False, "grab returned no usable frame")
         return Check(label, True, f"{frame.shape[1]}x{frame.shape[0]}")
-    except (CameraError, OSError, RuntimeError) as exc:
-        return Check(label, False, str(exc))
+    except Exception as exc:  # noqa: BLE001 any driver failure is a failed check
+        return Check(label, False, str(exc) or type(exc).__name__)
     finally:
         if cam is not None:
             with contextlib.suppress(Exception):
@@ -162,19 +230,22 @@ def run_checks(
     *,
     arm_factory: Callable = make_arm,
     camera_factory: Callable = make_camera,
-    http_get: Callable[[str, float], int] = _http_get,
+    http_get: Callable[[str, float], HttpResult] = _http_get,
     environ: Mapping[str, str] | None = None,
 ) -> list[Check]:
     """Run every check. Backends, HTTP and the environment are injectable for tests."""
     environ = os.environ if environ is None else environ
-    running = _daemon_running(cfg, http_get)
+    daemon = _probe_daemon(cfg, http_get)
     checks = [
         Check("config valid", True, "loaded and validated"),
         _check_port(cfg),
-        _check_arm(cfg, arm_factory, running, http_get),
+        _check_arm(cfg, arm_factory, daemon),
         _check_calibration(cfg),
     ]
-    checks += [_check_camera(n, cfg, camera_factory) for n in cfg.cameras]
+    if daemon.present:
+        checks += _check_cameras_via_daemon(cfg, daemon, http_get)
+    else:
+        checks += [_check_camera(n, cfg, camera_factory) for n in cfg.cameras]
     checks.append(_check_home(cfg, arm_factory))
     checks += [_check_agent(n, cfg, environ, http_get) for n in cfg.agents]
     checks.append(_check_library())

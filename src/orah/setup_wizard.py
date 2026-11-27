@@ -2,6 +2,7 @@
 
 import contextlib
 import glob
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -11,7 +12,7 @@ import yaml
 
 from orah import paths
 from orah.backends import make_camera
-from orah.config import CameraCfg, OrahConfig
+from orah.config import CameraCfg, ConfigError, OrahConfig, load_config
 
 Ask = Callable[[str, str | None], str]
 
@@ -54,6 +55,19 @@ def list_cameras() -> list[str]:
 
 def xdg_open(path: Path) -> None:
     subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def orahd_running() -> bool:
+    """True when a daemon answers /health on the default address (it owns the serial port)."""
+    import json
+
+    import httpx
+
+    try:
+        r = httpx.get("http://127.0.0.1:8765/health", timeout=0.5)
+        return bool(r.status_code == 403 or (r.status_code == 200 and json.loads(r.content).get("ok") is True))
+    except Exception:  # noqa: BLE001 nothing listening is the normal case
+        return False
 
 
 def lerobot_calibrate(port: str, robot_id: str, calibration_dir: Path) -> None:
@@ -114,14 +128,15 @@ def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir
             say(f"Could not open the viewer ({exc}); open {path} yourself.")
         if ask(f"Is the {name} image upright? (y/n)", "y").lower().startswith("y"):
             return cfg
-        answer = ask(f"Rotation for {name}, one of {list(ROTATIONS)}", str(rotation))
-        try:
-            rotation = int(answer)
-        except ValueError:
-            rotation = 0
-        if rotation not in ROTATIONS:
+        while True:
+            answer = ask(f"Rotation for {name}, one of {list(ROTATIONS)}", str(rotation))
+            try:
+                if int(answer) in ROTATIONS:
+                    rotation = int(answer)
+                    break
+            except ValueError:
+                pass
             say(f"{answer!r} is not one of {list(ROTATIONS)}")
-            rotation = 0
 
 
 def _range(ask: Ask, axis: str, default: tuple[float, float]) -> tuple[float, float]:
@@ -147,6 +162,7 @@ def run(
     open_file: Callable[[Path], None] = xdg_open,
     cache_dir: Path | None = None,
     calibrate: Callable[[str, str, Path], None] = lerobot_calibrate,
+    daemon_running: Callable[[], bool] = orahd_running,
 ) -> Path:
     """Run the wizard and return the written config path.
 
@@ -157,6 +173,11 @@ def run(
     config_path = Path(config_path) if config_path is not None else paths.config_path()
     cache_dir = Path(cache_dir) if cache_dir is not None else Path.home() / ".cache" / "orah"
 
+    if config_path.exists() and ask(f"{config_path} exists. Overwrite? (y/n)", "n").lower() != "y":
+        raise SystemExit(f"kept existing {config_path}")
+    if daemon_running():
+        raise SystemExit("orahd is running and owns the arm and cameras: stop it (`orah stop`, "
+                         "then end the orahd process) before running setup")
     say("ORAH setup. Nothing moves the arm except the calibration you do by hand.")
     ports = serial_ports()
     say("Serial ports:" if ports else "No serial ports found; type the path of the follower arm.")
@@ -180,14 +201,19 @@ def run(
     if not cam_cfgs:
         say("Warning: no working camera configured; add one to the config before `orah run`.")
 
+    target = calibration_dir / f"{robot_id}.json"
     choice = ask("Calibration: (i)mport a lerobot file, (c)alibrate now, (s)kip", "s").lower()
-    if choice.startswith("i"):
+    if choice[:1] in ("i", "c") and target.exists() and ask(
+        f"Replace the existing calibration {target}? (y/n)", "n"
+    ).lower() != "y":
+        say(f"Keeping the existing calibration {target}")
+    elif choice.startswith("i"):
         src = Path(ask("Path of the lerobot calibration .json", None)).expanduser()
         if not src.is_file():
             raise SystemExit(f"calibration file not found: {src}")
         calibration_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, calibration_dir / f"{robot_id}.json")
-        say(f"Copied calibration to {calibration_dir / f'{robot_id}.json'}")
+        shutil.copyfile(src, target)
+        say(f"Copied calibration to {target}")
     elif choice.startswith("c"):
         say(CALIBRATION_INSTRUCTIONS)
         ask("Press Enter when you are holding the arm and ready", "")
@@ -215,9 +241,15 @@ def run(
     }
     OrahConfig.model_validate(raw)  # never write a config that does not load
 
-    if config_path.exists() and ask(f"{config_path} exists. Overwrite? (y/n)", "n").lower() != "y":
-        raise SystemExit(f"kept existing {config_path}")
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    tmp = config_path.with_name(f".{config_path.name}.tmp")
+    try:
+        tmp.write_text(yaml.safe_dump(raw, sort_keys=False))
+        load_config(tmp)  # exactly what every later command will do
+        os.replace(tmp, config_path)
+    except ConfigError as exc:
+        raise SystemExit(f"generated config is invalid, nothing written: {exc}") from None
+    finally:
+        tmp.unlink(missing_ok=True)
     say(f"Wrote {config_path}. Next: set ANTHROPIC_API_KEY, then run `orah doctor`.")
     return config_path
