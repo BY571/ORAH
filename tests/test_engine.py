@@ -40,10 +40,12 @@ class FakeRobot:
         return "run-1"
 
     def end_run(self, verdict):
+        self.log.append("end_run")
         self.ended.append(verdict)
         self.run_id = None
 
     def stop(self):
+        self.log.append("stop")
         self.stops += 1
         self.latched = True
 
@@ -73,6 +75,9 @@ class FakeSession:
         self.timeout_s = 60.0
         self.shut = False
 
+    def start(self):
+        self.log.append("start")
+
     def set_run_id(self, run_id):
         self.log.append(f"set_run_id {run_id}")
 
@@ -81,6 +86,8 @@ class FakeSession:
 
     def run(self, code, timeout_s=None):
         self.codes.append(code)
+        if "boom" in code:
+            return ExecResult("", "NameError: name 'boom' is not defined")
         return ExecResult("ok\n", None)
 
     def shutdown(self):
@@ -222,6 +229,8 @@ def test_engine_failed_attempt_returns_to_explore_with_reasons(env):
     tail = "\n".join(m.text for m in sent[-2:])
     assert "cube missed the bin" in tail
     assert "restarted" in tail  # the kernel was restarted for the attempt
+    assert "finish: tried" in tail  # how the attempt ended
+    assert "transcript-attempt-1.jsonl" in tail
     assert res.solved is False
     assert [a.verdict["solved"] for a in res.attempts] == [False]
     assert flow(env.events)[-1] == "done"
@@ -448,3 +457,138 @@ def test_cli_run_rejects_unknown_judge(tmp_path, monkeypatch):
     cfg.write_text(yaml.safe_dump(daemon_config().model_dump(mode="json")))
     res = CliRunner().invoke(app, ["run", "baseline", "--judge", "vibes", "--config", str(cfg)])
     assert res.exit_code == 2 and "human, critic or both" in res.output
+
+
+@pytest.mark.parametrize("decision", [("Accept", None), (None, None), "accept", None])
+def test_malformed_gate_decision_ends_run(env, decision):
+    eng, model, _gate = env.build([say("", ("request_inference", {"plan": "p"}))],
+                                  {"accept": [decision]})
+    res = eng.run(TASK)
+    assert "restart" not in env.log  # no inference started
+    assert len(model.calls) == 1
+    assert res.attempts == [] and res.solved is False
+    errors = [e.data["message"] for e in env.events if e.kind == "error"]
+    assert errors and repr(decision) in errors[0]
+
+
+def test_abort_stops_arm_before_kernel_shutdown_then_ends(env):
+    def boom(messages, tools):
+        raise KeyboardInterrupt
+
+    eng, _model, _gate = env.build([boom], {})
+    with pytest.raises(KeyboardInterrupt):
+        eng.run(TASK)
+    tail = [x for x in env.log if x in ("stop", "shutdown", "end_run")]
+    assert tail == ["stop", "shutdown", "end_run"]
+
+
+def test_second_ctrl_c_during_abort_still_ends_run(env):
+    def boom(messages, tools):
+        raise KeyboardInterrupt
+
+    def stop_again():
+        raise KeyboardInterrupt
+
+    env.robot.stop = stop_again
+    eng, _model, _gate = env.build([boom], {})
+    with pytest.raises(KeyboardInterrupt):
+        eng.run(TASK)
+    assert env.session.shut
+    assert env.robot.ended and env.robot.ended[-1]["solved"] is None
+
+
+def test_interrupted_attempt_is_recorded(env):
+    eng, model, _gate = env.build(
+        [say("", ("request_inference", {"plan": "p"})), say("", ("observe", {})),
+         say("", ("observe", {}))], {"accept": [("accept", None)]})
+    model.on_call = lambda: (setattr(env.clock, "t", env.clock.t + 1),
+                             len(model.calls) == 2 and eng.cancel())
+    res = eng.run(TASK)
+    assert len(model.calls) == 2
+    assert len(res.attempts) == 1
+    a = res.attempts[0]
+    assert a.verdict == {"solved": None, "attempt_end": "ended by operator"}
+    assert a.inference_s == pytest.approx(1.0)
+    assert env.robot.ended[-1]["timing"]["attempts"] == [{"inference_s": 1.0, "solved": None}]
+
+
+def test_cancel_before_run_is_not_lost(env):
+    eng, model, _gate = env.build([say("", ("observe", {}))], {})
+    eng.cancel()
+    res = eng.run(TASK)
+    assert model.calls == []
+    assert res.solved is False
+    assert "ended by the operator" in env.robot.ended[-1]["note"]
+    assert not eng._cancel.is_set()  # cleared at the end, ready for the next run
+
+
+def test_explore_step_limit_asks_operator(env):
+    eng, model, gate = env.build(
+        [say("", ("observe", {})), say("", ("observe", {})),
+         say("", ("observe", {})), say("", ("request_inference", {"plan": "p"}))],
+        {"operator": ["continue"], "accept": [("end", None)]}, explore_steps=2)
+    eng.run(TASK)
+    assert len(model.calls) == 4
+    assert gate.reasons == ["explore step limit reached"]
+    sent, _ = model.calls[2]
+    assert sent[-1].role == "user" and "more steps" in sent[-1].text
+
+
+def test_explore_step_limit_end(env):
+    eng, model, _gate = env.build([say("", ("observe", {}))] * 2, {"operator": ["end"]},
+                                 explore_steps=2)
+    res = eng.run(TASK)
+    assert len(model.calls) == 2 and res.solved is False
+
+
+def test_inference_uses_max_steps_explore_uses_explore_steps(env):
+    eng, _model, _gate = env.build(
+        [say("", ("observe", {})), say("", ("observe", {})),
+         say("", ("request_inference", {"plan": "p"})),
+         say("", ("observe", {})), say("", ("observe", {})),
+         say("", ("finish", {"summary": "giving up"}))],
+        {"accept": [("accept", None)], "verdicts": [FAILED]}, max_steps=2, explore_steps=3)
+    res = eng.run(TASK)
+    assert "step limit (2)" in res.attempts[0].verdict["attempt_end"]
+
+
+def test_only_cells_that_ran_are_credited(env):
+    env.lib.save_skill("drop_it", "def drop_it():\n    pass\n", "drop", [], None)
+    eng, _model, _gate = env.build(
+        [say("", ("request_inference", {"plan": "p"})),
+         say("", ("run_python", {"code": "from orah_lib import drop_it\nboom"})),
+         say("", ("run_python", {"code": "import orah_lib as L\nL.pick_place()"})),
+         say("", ("finish", {"summary": "x"}))],
+        {"accept": [("accept", None)], "verdicts": [SOLVED]})
+    eng.run(TASK)
+    assert env.lib.read("drop_it").uses == []
+    assert env.lib.read("pick_place").uses == [{"run_id": "run-1", "solved": True}]
+
+
+def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
+    import yaml
+    from typer.testing import CliRunner
+
+    import orah.models
+    import orah.session
+    from orah.cli import app
+
+    url, _srv = live_daemon
+    port = int(url.rsplit(":", 1)[1])
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path / "data"))
+    raw = daemon_config().model_dump(mode="json")
+    raw["daemon"]["port"] = port
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump(raw))
+
+    class Broken:
+        def complete(self, messages, tools):
+            raise orah.models.ModelError("environment variable K is not set")
+
+    monkeypatch.setattr(orah.models, "make_model", lambda *a, **k: Broken())
+    monkeypatch.setattr(orah.session, "CodeSession", lambda *a, **k: FakeSession([]))
+    res = CliRunner().invoke(app, ["run", "baseline", "--config", str(cfg)])
+    assert res.exit_code == 1, res.output
+    assert "Traceback" not in res.output
+    assert "environment variable K is not set" in res.output
+    assert "folder:" in res.output

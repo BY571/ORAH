@@ -177,6 +177,10 @@ def _imported_skills(code: str) -> set[str]:
     except SyntaxError:
         return set()
     names: set[str] = set()
+    aliases = {"orah_lib"}  # names bound to the package itself (`import orah_lib as L`)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases |= {a.asname or a.name for a in node.names if a.name == "orah_lib"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
             if node.module == "orah_lib":
@@ -186,7 +190,7 @@ def _imported_skills(code: str) -> set[str]:
         elif isinstance(node, ast.Import):
             names |= {a.name.split(".")[1] for a in node.names if a.name.startswith("orah_lib.")}
         elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-              and node.value.id == "orah_lib"):
+              and node.value.id in aliases):
             names.add(node.attr)
     return names
 
@@ -237,6 +241,7 @@ class RunEngine:
         on_event: Callable[[Event], None] | None,
         max_steps: int = 40,
         *,
+        explore_steps: int = 80,
         agent_name: str | None = None,
         runs_dir: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -255,7 +260,8 @@ class RunEngine:
         self.gate = gate
         self.judge_mode = judge_mode
         self.on_event = on_event
-        self.max_steps = max_steps
+        self.max_steps = max_steps  # per inference attempt
+        self.explore_steps = explore_steps  # per explore segment, extendable by the operator
         self.agent_name = agent_name or cfg.default_agent
         agent = cfg.agents.get(self.agent_name)
         self.max_images = agent.max_images_in_context if agent else 6
@@ -274,7 +280,12 @@ class RunEngine:
         self._cancel.set()
 
     def run(self, task: str) -> RunResult:
-        self._cancel.clear()
+        try:
+            return self._run_once(task)
+        finally:
+            self._cancel.clear()  # a cancel issued before or during start is honoured first
+
+    def _run_once(self, task: str) -> RunResult:
         self.phase = "idle"
         st = self.robot.state()
         if st.get("stop_latched"):  # R35: /runs would auto-resume; only the operator may
@@ -319,7 +330,8 @@ class RunEngine:
         loop.add_user_message(f"Task: {self.task}")
         self._set_phase("explore")
         while True:
-            out = self._step(loop, {"request_inference", "finish"}, "explore")
+            out = self._step(loop, {"request_inference", "finish"}, "explore",
+                             self.explore_steps)
             if out.tool_name == "finish":
                 summary = (out.args or {}).get("summary", "")
                 raise _Ended(False, f"the agent finished during explore without a solved "
@@ -332,8 +344,13 @@ class RunEngine:
                 self.first_request_s = self.timers.current_explore()
             self._emit("inference_requested", {"plan": plan})
             self._set_phase("awaiting_acceptance")
-            decision, note = self.gate.wait_acceptance(plan)
-            if decision == "end":
+            answer = self.gate.wait_acceptance(plan)
+            decision, note = (answer if isinstance(answer, tuple) and len(answer) == 2
+                              else (None, None))
+            if decision not in ("accept", "reject"):
+                if decision != "end":  # only an explicit "accept" may start an attempt
+                    self._emit("error", {"message": f"the gate returned {answer!r}, not "
+                                                    "accept/reject/end; ending the run"})
                 raise _Ended(False, ENDED_BY_OPERATOR)
             if decision == "reject":
                 loop.answer(out, f"The operator rejected the inference request: {note}. "
@@ -346,9 +363,13 @@ class RunEngine:
             v = attempt.verdict
             reasons = v.get("note") or v.get("reasons") or "no reasons given"
             critic = v.get("critic", {}).get("reasons") if isinstance(v.get("critic"), dict) else None
-            loop.answer(out, f"Inference attempt {len(self.attempts)} was judged not solved "
+            n = len(self.attempts)
+            loop.answer(out, f"Inference attempt {n} was judged not solved "
                              f"(solved: {v.get('solved')}). Reasons: {reasons}"
-                             + (f" Critic: {critic}" if critic else ""))
+                             + (f" Critic: {critic}" if critic else "")
+                             + f"\nHow the attempt ended: {v.get('attempt_end', 'unknown')}. "
+                             f"Its full transcript is transcript-attempt-{n}.jsonl in the run "
+                             "folder.")
             loop.add_user_message(
                 "The code kernel was restarted for the inference attempt: variables are gone; "
                 "re-import skills. Keep exploring, fix what failed, save it, and request "
@@ -367,9 +388,19 @@ class RunEngine:
         self._cells = []
         self._set_phase("inference")
         try:
-            out = self._step(loop, {"finish"}, "inference")
-        finally:
-            cells, self._cells = self._cells, None
+            out = self._step(loop, {"finish"}, "inference", self.max_steps)
+        except BaseException as exc:
+            self._cells = None
+            self.timers.switch("ended")  # stop the clock; keep the partial inference time
+            end = ("ended by operator" if isinstance(exc, _Ended)
+                   else f"interrupted ({type(exc).__name__})")
+            attempt = Attempt(round(self.timers.inference[-1], 3),
+                              {"solved": None, "attempt_end": end})
+            self.attempts.append(attempt)
+            self._emit("verdict", {"attempt": n, "verdict": attempt.verdict,
+                                   "inference_s": attempt.inference_s})
+            raise
+        cells, self._cells = self._cells, None
         self._set_phase("judging")
         verdict = self._judge(n)
         if out.kind == "max_steps":
@@ -383,14 +414,22 @@ class RunEngine:
         self._record_uses(cells, verdict.get("solved"))
         return attempt
 
-    def _step(self, loop: AgentLoop, stop_tools: set[str], phase: str) -> LoopOutcome:
-        """step_until, pausing for the operator whenever the arm was stopped."""
+    def _step(self, loop: AgentLoop, stop_tools: set[str], phase: str,
+              steps: int) -> LoopOutcome:
+        """step_until, pausing for the operator whenever the arm was stopped and, in explore,
+        when the step limit is reached (R37: the operator grants more steps or ends)."""
+        loop.max_steps = steps
         while True:
             out = loop.step_until(stop_tools)
             if out.kind == "interrupted":
                 raise _Ended(False, ENDED_BY_OPERATOR)
             if out.kind == "max_steps" and phase == "explore":
-                raise _Ended(False, f"explore reached the step limit ({self.max_steps})")
+                self._set_phase("paused")
+                self._wait_operator("explore step limit reached")
+                loop.add_user_message(f"You used {steps} steps; the operator granted {steps} "
+                                      "more steps. Request inference when you are ready.")
+                self._set_phase(phase)
+                continue
             if out.kind != "halted":
                 return out
             reason = (out.args or {}).get("reason", "stopped")
@@ -403,7 +442,11 @@ class RunEngine:
 
     def _wait_operator(self, reason: str) -> None:
         while True:
-            if self.gate.wait_operator(reason) == "end":
+            answer = self.gate.wait_operator(reason)
+            if answer != "continue":
+                if answer != "end":
+                    self._emit("error", {"message": f"the gate returned {answer!r}, not "
+                                                    "continue/end; ending the run"})
                 raise _Ended(False, ENDED_BY_OPERATOR)
             try:
                 st = self.robot.state()
@@ -462,23 +505,23 @@ class RunEngine:
                          verdict["timing"]["first_request_s"], self.folder)
 
     def _abort(self, exc: BaseException) -> None:
-        """Bounded cleanup (each step has its own timeout, all best effort): kill the kernel
-        so no cell keeps moving the arm, stop the arm, end the run noting the interruption."""
+        """Bounded cleanup (each step has its own 10 s timeout, all best effort): stop the arm,
+        then kill the kernel so no cell keeps commanding it, then end the run noting the
+        interruption. A second Ctrl-C during a step skips only that step."""
         what = type(exc).__name__ + (f": {exc}" if str(exc) else "")
-        for name, step in (("shut the kernel down", self.session.shutdown),
-                           ("stop the arm", self.robot.stop)):
-            try:
-                step()
-            except Exception as err:  # noqa: BLE001 - daemon or kernel may be gone; keep going
-                _warn(f"cleanup: could not {name}: {err}")
         if self.timers.running:
             self.timers.switch("done")
+        steps = [("stop the arm", self.robot.stop),
+                 ("shut the kernel down", self.session.shutdown)]
         if not self._ended:
+            steps.append(("end the run", lambda: self.robot.end_run(
+                self._final_verdict(None, f"interrupted ({what})"))))
+        for name, step in steps:
             try:
-                self.robot.end_run(self._final_verdict(None, f"interrupted ({what})"))
-            except Exception as err:  # noqa: BLE001
-                _warn(f"cleanup: could not end the run: {err}")
-            self._ended = True
+                step()
+            except BaseException as err:  # noqa: BLE001 - daemon/kernel gone, or a 2nd Ctrl-C
+                _warn(f"cleanup: could not {name}: {type(err).__name__} {err}")
+        self._ended = True
         self.cams.run_id = None
         self._emit("error", {"message": f"run interrupted: {what}"})
         self.phase = "done"
@@ -497,10 +540,15 @@ class RunEngine:
         inner = tool.handler
 
         def handler(args: dict) -> ToolResult:
-            if self._cells is not None and isinstance(args, dict) and isinstance(
+            res = inner(args)
+            # credit only cells that ran without error (invalid arguments, exceptions and
+            # timeouts all produce "error:" text)
+            ran = not res.text.startswith("error:") and "\nerror:\n" not in res.text \
+                and "timed out" not in res.text
+            if ran and self._cells is not None and isinstance(args, dict) and isinstance(
                     args.get("code"), str):
                 self._cells.append(args["code"])
-            return inner(args)
+            return res
 
         return Tool(tool.name, tool.description, tool.schema, handler)
 

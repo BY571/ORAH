@@ -183,7 +183,10 @@ def run(
     agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
     judge: str = typer.Option("human", "--judge", help="human, critic or both."),
     critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
-    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per explore segment or attempt."),
+    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
+    explore_steps: int = typer.Option(
+        80, "--explore-steps",
+        help="Model turns per explore segment; at the limit the operator grants more or ends."),
     config: Path | None = ConfigOpt,
 ) -> None:
     """Run a task: explore, then operator-accepted inference attempts, each judged and timed."""
@@ -222,6 +225,7 @@ def run(
     robot, cams = Robot(url, client="agent"), Cameras(url, client="agent")
     library = Library(paths.library_dir())
     session = CodeSession(url, None, drop_env=drop_env_for(cfg))
+    engine = None
     try:
         session.start()
 
@@ -229,7 +233,8 @@ def run(
             return build_tools(ToolContext(robot, cams, session, library, cfg, run_id))
 
         engine = RunEngine(cfg, model, critic, tools_factory, session, robot, cams, library,
-                           TerminalGate(), judge, _print_event, max_steps, agent_name=agent)
+                           TerminalGate(), judge, _print_event, max_steps,
+                           explore_steps=explore_steps, agent_name=agent)
         typer.echo(f"task: {task_text}")
         result = engine.run(task_text)
     except KeyboardInterrupt:
@@ -237,6 +242,11 @@ def run(
         raise typer.Exit(130) from None
     except (RunRefused, OrahError) as exc:
         typer.echo(str(exc))
+        raise typer.Exit(1) from None
+    except Exception as exc:  # noqa: BLE001 - model or kernel failure: one line, no traceback
+        folder = getattr(engine, "folder", None) if engine and engine.run_id else None
+        typer.echo(f"run failed: {type(exc).__name__}: {exc}"
+                   + (f"\nfolder: {folder}" if folder else ""))
         raise typer.Exit(1) from None
     finally:
         session.shutdown()

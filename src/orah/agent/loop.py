@@ -62,7 +62,7 @@ def encode_frame(rgb: np.ndarray, max_side: int = MAX_SIDE) -> bytes:
 
 
 def _short(v: Any, key: str = "") -> Any:
-    limit = 2000 if key == "code" else 300
+    limit = 2000 if key in ("code", "text") else 300
     if isinstance(v, str):
         return v if len(v) <= limit else v[:limit] + f"... ({len(v)} chars)"
     if isinstance(v, dict):
@@ -137,7 +137,7 @@ class AgentLoop:
             msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls))
             self._add(msg)
             if msg.text:
-                self._emit("assistant_text", {"text": msg.text})
+                self._emit("assistant_text", {"text": _short(msg.text, "text")})
             if not msg.tool_calls:
                 self._add(Message(role="user", text=NO_TOOL_NUDGE))
                 continue

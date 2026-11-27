@@ -178,3 +178,13 @@ def test_loop_events(tmp_path):
     assert events[1][1]["name"] == "observe"
     assert len(events[1][1]["args"]["code"]) < 5000
     assert len(events[2][1]["images"]) == 2
+
+
+def test_assistant_text_event_truncated(tmp_path):
+    events = []
+    model = ScriptedModel([say("y" * 5000, ("finish", {}))])
+    loop = AgentLoop(model, [], tmp_path / "t.jsonl", on_event=lambda k, d: events.append((k, d)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert 2000 <= len(events[0][1]["text"]) < 2100
+    assert loop.messages[-1].text == "y" * 5000  # the transcript keeps the full text
