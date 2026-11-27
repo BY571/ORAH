@@ -257,3 +257,80 @@ def run(
     first = "-" if result.first_request_s is None else f"{result.first_request_s:.1f} s"
     typer.echo(f"\nrun {result.run_id}: solved {result.solved}; explore {result.explore_s:.1f} s, "
                f"first request {first}; attempts: {attempts}\nfolder: {result.folder}")
+
+
+@app.command()
+def dashboard(
+    agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
+    critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
+    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
+    explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
+    port: int = typer.Option(8766, "--port", help="Bind port."),
+    config: Path | None = ConfigOpt,
+) -> None:
+    """Local web dashboard: give a task, follow the agent, accept, judge and track timing."""
+    from orah import paths
+    from orah.agent.engine import RunEngine, drop_env_for
+    from orah.config import ConfigError, load_config
+    from orah.dashboard.app import create_dashboard, serve_dashboard
+    from orah.library import Library
+    from orah.models import make_model
+    from orah.sdk import Cameras, Robot
+    from orah.session import CodeSession
+    from orah.tools import ToolContext, build_tools
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    agent = agent or cfg.default_agent
+    for name in filter(None, (agent, critic_agent)):
+        if name not in cfg.agents:
+            typer.echo(f"unknown agent {name!r}; configured: {', '.join(cfg.agents)}")
+            raise typer.Exit(2)
+    daemon_host = cfg.daemon.host if cfg.daemon.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    url = f"http://{daemon_host}:{cfg.daemon.port}"
+
+    class _DashboardRun(RunEngine):
+        """One run's engine plus the resources it owns; `close()` releases them."""
+
+        def close(self) -> None:
+            self.session.shutdown()
+            self.robot.close()
+            self.cams.close()
+
+    def engine_factory(gate, on_event, judge):
+        # fresh model clients, SDK clients and code session for every run (a shut-down
+        # CodeSession cannot be reused); whatever was built is closed if a later step fails
+        made: list = []
+        try:
+            model = make_model(cfg.agents[agent])
+            critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
+            robot = Robot(url, client="agent")
+            made.append(robot)
+            cams = Cameras(url, client="agent")
+            made.append(cams)
+            session = CodeSession(url, None, drop_env=drop_env_for(cfg))
+            made.append(session)
+            session.start()
+            library = Library(paths.library_dir())
+
+            def tools_factory(run_id: str):
+                return build_tools(ToolContext(robot, cams, session, library, cfg, run_id))
+
+            return _DashboardRun(cfg, model, critic, tools_factory, session, robot, cams,
+                                 library, gate, judge, on_event, max_steps,
+                                 explore_steps=explore_steps, agent_name=agent)
+        except BaseException:
+            for obj in reversed(made):
+                try:
+                    (obj.shutdown if isinstance(obj, CodeSession) else obj.close)()
+                except Exception:  # noqa: BLE001, S110 - best effort; the original error wins
+                    pass
+            raise
+
+    web = create_dashboard(cfg, engine_factory, host=host, port=port)
+    typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
+    serve_dashboard(web, host, port)
