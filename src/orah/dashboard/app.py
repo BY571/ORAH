@@ -77,6 +77,7 @@ class DashboardGate:
         self._answer: Any = None
         self._ended = False
         self._open: dict[str, int | None] = dict.fromkeys(self.KINDS)
+        self._held: dict[str, tuple[int, Any]] = {}  # R41: answered before its wait began
         self.reason: str | None = None  # of the last operator pause
 
     @property
@@ -90,6 +91,9 @@ class DashboardGate:
     def open(self, kind: str, seq: int, reason: str | None = None) -> None:
         with self._cv:
             self._open[kind] = seq
+            held = self._held.get(kind)
+            if held is not None and held[0] != seq:  # a newer request: the old answer is void
+                del self._held[kind]
             if kind == "operator":
                 self.reason = reason
             self._cv.notify_all()
@@ -98,6 +102,10 @@ class DashboardGate:
         with self._cv:
             if self._ended:
                 return None
+            held = self._held.pop(kind, None)
+            if held is not None and held[0] == self._open.get(kind):
+                self._open[kind] = None  # consumed
+                return held[1]
             self._waiting, self._answer = kind, None
             self._cv.notify_all()
             while self._answer is None and not self._ended:
@@ -120,30 +128,29 @@ class DashboardGate:
     def wait_operator(self, reason: str) -> str:
         return "end" if self._wait("operator") is None else "continue"
 
-    def answer(self, kind: str, value: Any, seq: int | None, timeout: float) -> str | None:
+    def answer(self, kind: str, value: Any, seq: int | None) -> str | None:
         """Deliver `value` to the wait of `kind` opened by event `seq`. None on success, else
-        why not. A click may land just before the engine starts that wait, so wait up to
-        `timeout` for it, but only for that same wait; nothing is stored for later."""
+        why not. The page draws its panel at the opening event, which may come before the
+        engine starts waiting (with judge "both" the critic runs first): such an answer is
+        held for that same wait and dropped if a newer opening event or end() comes first."""
         with self._cv:
-            if seq is None or self._open.get(kind) != seq:
+            if seq is None or self._open.get(kind) != seq or (
+                    self._held.get(kind, (None,))[0] == seq):
                 return "stale answer: that request is no longer open"
-            ready = self._cv.wait_for(
-                lambda: self._ended or self._open.get(kind) != seq
-                or (self._waiting == kind and self._answer is None), timeout)
             if self._ended:
                 return "the run is ending"
-            if self._open.get(kind) != seq:
-                return "stale answer: that request is no longer open"
-            if not ready:
-                return f"the run is not waiting for {kind} yet; try again"
-            self._answer = value
-            self._open[kind] = None  # consumed: a repeated click is stale
-            self._cv.notify_all()
+            if self._waiting == kind and self._answer is None:
+                self._answer = value
+                self._open[kind] = None  # consumed: a repeated click is stale
+                self._cv.notify_all()
+            else:
+                self._held[kind] = (seq, value)
             return None
 
     def end(self) -> None:
         with self._cv:
             self._ended = True
+            self._held.clear()
             self._cv.notify_all()
 
 
@@ -174,11 +181,10 @@ class _Desk:
     """The live run: its engine thread, gate and event log (replayed to every new stream),
     plus the cached arm state pushed to every stream."""
 
-    def __init__(self, factory: EngineFactory, operator: Any, answer_wait_s: float,
-                 max_events: int, end_join_s: float):
+    def __init__(self, factory: EngineFactory, operator: Any, max_events: int,
+                 end_join_s: float):
         self.factory = factory
         self.operator = operator
-        self.answer_wait_s = answer_wait_s
         self.end_join_s = end_join_s
         self.max_events = max_events
         self.lock = threading.Lock()
@@ -196,7 +202,6 @@ class _Desk:
         self.arm_ver = 0
         self.closing = threading.Event()
         self.stop_pool = ThreadPoolExecutor(2, thread_name_prefix="orah-dash-stop")
-        self.poll_pool = ThreadPoolExecutor(1, thread_name_prefix="orah-dash-poll")
 
     # ---- events --------------------------------------------------------------------------
 
@@ -226,6 +231,13 @@ class _Desk:
             self._append_locked(time.time(), self.info["phase"], kind, data)
 
     # ---- arm state -----------------------------------------------------------------------
+
+    def poll_arm(self, every_s: float) -> None:
+        """Poller loop; runs on a daemon thread so a /state call stuck on orahd's timeout
+        never holds interpreter exit."""
+        while not self.closing.is_set():
+            self.refresh_arm()
+            self.closing.wait(every_s)
 
     def refresh_arm(self) -> None:
         try:
@@ -304,9 +316,8 @@ class _Desk:
         if engine is not None:
             engine.cancel()
 
-    def answer(self, kind: str, value: Any, seq: int | None, timeout: float | None = None) -> None:
-        why = self.gate.answer(kind, value, seq,
-                               self.answer_wait_s if timeout is None else timeout)
+    def answer(self, kind: str, value: Any, seq: int | None) -> None:
+        why = self.gate.answer(kind, value, seq)
         if why is not None:
             raise HTTPException(409, why)
 
@@ -325,7 +336,6 @@ class _Desk:
             if thread.is_alive():
                 self._abandon_run()
         self.stop_pool.shutdown(wait=False)
-        self.poll_pool.shutdown(wait=False)
 
     def _abandon_run(self) -> None:
         engine = self.engine
@@ -448,7 +458,6 @@ def create_dashboard(
     port: int = 8766,
     operator: Any = None,
     runs_dir: Path | None = None,
-    answer_wait_s: float = 2.0,
     arm_poll_s: float = 1.0,
     max_events: int = MAX_EVENTS,
     end_join_s: float = END_JOIN_S,
@@ -462,29 +471,20 @@ def create_dashboard(
         operator = Robot(_daemon_url(cfg), client="dashboard",
                          heartbeat_timeout_s=cfg.daemon.heartbeat_timeout_s)
     runs = Path(runs_dir) if runs_dir is not None else paths.runs_dir()
-    desk = _Desk(engine_factory, operator, answer_wait_s, max_events, end_join_s)
+    desk = _Desk(engine_factory, operator, max_events, end_join_s)
     check_host = is_loopback(host)
     origins = {f"http://{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
     if not check_host:
         origins.add(f"http://{host}:{port}")
 
-    async def poll_arm() -> None:
-        loop = asyncio.get_running_loop()
-        while not desk.closing.is_set():
-            try:
-                await loop.run_in_executor(desk.poll_pool, desk.refresh_arm)
-            except RuntimeError:  # pool shut down
-                return
-            await asyncio.sleep(arm_poll_s)
-
     @asynccontextmanager
     async def lifespan(_app):
-        poller = asyncio.create_task(poll_arm())
+        threading.Thread(target=desk.poll_arm, args=(arm_poll_s,), name="orah-dash-poll",
+                         daemon=True).start()
         try:
             yield
         finally:
             desk.closing.set()
-            poller.cancel()
             # a dedicated thread: the default pool may be full of blocked requests
             done = threading.Event()
             threading.Thread(target=lambda: (desk.shutdown(), done.set()),
@@ -593,7 +593,10 @@ def create_dashboard(
             await loop.run_in_executor(desk.stop_pool, operator.stop)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"orahd stop failed: {exc}") from None
-        loop.run_in_executor(desk.stop_pool, desk.refresh_arm)
+        try:  # fire and forget; the pool is gone once the server exits
+            loop.run_in_executor(desk.stop_pool, desk.refresh_arm)
+        except RuntimeError:
+            pass
         return {"stopped": True}
 
     @app.post("/api/resume")
@@ -605,8 +608,8 @@ def create_dashboard(
         gate = desk.gate
         continued = False
         if gate.waiting == "operator" and gate.reason != STEP_LIMIT_REASON:
-            continued = gate.answer("operator", "continue", gate.opened()["operator"],
-                                    0.0) is None
+            continued = gate.answer("operator", "continue",
+                                    gate.opened()["operator"]) is None
         return {"resumed": True, "continued": continued}
 
     @app.get("/api/state")

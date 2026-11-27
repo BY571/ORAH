@@ -99,7 +99,7 @@ def make(tmp_path, script, operator=None, cfg=None, **kw):
 
     app = create_dashboard(cfg or daemon_config(), factory,
                            operator=operator if operator is not None else FakeOperator(),
-                           runs_dir=tmp_path / "runs", port=8766, answer_wait_s=0.3, **kw)
+                           runs_dir=tmp_path / "runs", port=8766, **kw)
     client = TestClient(app, base_url=BASE)
     return client, engines
 
@@ -740,3 +740,105 @@ def test_cli_factory_closes_what_it_built_when_construction_fails(tmp_path, monk
     with pytest.raises(RuntimeError, match="engine would not build"):
         captured["factory"](object(), lambda ev: None, "human")
     assert log == ["start session", "shutdown session", "close Cameras", "close Robot"]
+
+
+# ---- review fix round 2 ------------------------------------------------------------------
+
+
+def test_verdict_posted_while_critic_runs_is_held_for_that_wait(tmp_path):
+    """R41: with judge "both" the human wait opens only after the critic; a click on the
+    panel (drawn at `phase: judging`) is held for that wait, not refused."""
+    critic_done = threading.Event()
+
+    def script(e):
+        e.emit("phase", {"phase": "judging"})
+        time.sleep(0.6)  # the critic's model call
+        critic_done.set()
+        e.out["v"] = e.gate.judge("task", 1)
+
+    client, engines = make(tmp_path, script)
+    client.post("/api/runs", json={"task": "a", "judge": "both"}, headers=OWN)
+    wait_for(lambda: opened(client, "judge") is not None)
+    t0 = time.monotonic()
+    r = client.post("/api/verdict", json={"seq": opened(client, "judge"), "solved": True,
+                                          "note": "in the bin"}, headers=OWN)
+    assert r.status_code == 200, r.text
+    assert time.monotonic() - t0 < 0.3  # held, not waited for: no worker blocks
+    assert not critic_done.is_set()
+    # a second click on the held answer is stale
+    r = client.post("/api/verdict", json={"seq": opened(client, "judge") or -1,
+                                          "solved": False}, headers=OWN)
+    assert r.status_code == 409
+    wait_idle(client)
+    assert engines[0].out["v"] == {"solved": True, "note": "in the bin", "judge": "human"}
+
+
+def test_held_answer_is_dropped_by_a_newer_wait_or_end():
+    from orah.dashboard.app import DashboardGate
+
+    g = DashboardGate()
+    g.open("acceptance", 5)
+    assert g.answer("acceptance", ("accept", None), 5) is None  # held
+    g.open("acceptance", 9)  # a newer request replaces the one that was answered
+    box = {}
+    t = threading.Thread(target=lambda: box.setdefault("a", g.wait_acceptance("p")),
+                         daemon=True)
+    t.start()
+    t.join(0.3)
+    assert t.is_alive(), "the held answer for seq 5 reached the wait opened by seq 9"
+    g.end()
+    t.join(2)
+    assert box["a"] == ("end", None)
+
+    g = DashboardGate()
+    g.open("judge", 3)
+    assert g.answer("judge", {"solved": True}, 3) is None
+    g.end()
+    assert g.judge("t", 1)["solved"] is None  # end() discards it
+
+
+def test_stop_survives_shut_down_pool_for_refresh(tmp_path):
+    op = FakeOperator()
+    client, _ = make(tmp_path, lambda e: None, operator=op)
+    desk = client.app.state.desk
+
+    def stop():
+        op.calls.append("stop")
+        desk.stop_pool.shutdown(wait=False)  # server exiting between stop and refresh
+
+    op.stop = stop
+    r = client.post("/api/stop", headers=OWN)
+    assert r.status_code == 200 and op.calls == ["stop"]
+
+
+def test_arm_poller_never_delays_exit(tmp_path):
+    """A poll stuck in orahd's /state (10 s timeout) must not hold interpreter exit."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = f"""
+import sys, threading, time
+sys.path[:0] = [{str(Path(__file__).parent)!r}]
+from conftest import daemon_config
+from fastapi.testclient import TestClient
+from orah.dashboard.app import create_dashboard
+
+entered = threading.Event()
+class Op:
+    def state(self):
+        entered.set()
+        time.sleep(8)
+        return {{}}
+app = create_dashboard(daemon_config(), lambda *a: None, operator=Op(),
+                       runs_dir={str(tmp_path)!r}, arm_poll_s=0.05)
+with TestClient(app, base_url="http://127.0.0.1:8766"):
+    entered.wait(5)
+print("left", flush=True)
+"""
+    t0 = time.monotonic()
+    res = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True,
+                         text=True, timeout=30)
+    took = time.monotonic() - t0
+    assert "left" in res.stdout, res.stderr
+    assert took < 6, f"exit took {took:.1f} s"
