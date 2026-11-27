@@ -1,6 +1,9 @@
 """Safety envelope: joint limits, table clearance and workspace box, checked along the path."""
 
+import itertools
 import math
+
+import numpy as np
 
 from orah.config import RobotCfg
 from orah.kinematics import ARM_JOINTS, Kinematics
@@ -14,6 +17,7 @@ CLEARANCE_M = {"elbow": 0.03, "wrist": 0.03, "gripper_tip": 0.0}
 JOINT_SCALE_DEG = 10.0
 DISTANCE_SCALE_M = 0.01
 RECOVERY_TOL = 1e-6
+MAX_WAYPOINTS = 20000  # plan() refuses moves that would need more
 RECOVERY_SPEED_SCALE = 0.25  # speed cap for a recovery move (applied by the controller)
 
 
@@ -44,11 +48,16 @@ class Envelope:
         goal: dict[str, float],
         max_speed_dps: float,
         tick_s: float = 0.02,
+        ee_speed_scale: float = 1.0,
     ) -> list[dict[str, float]]:
         """Linear joint interpolation; waypoints exclude `start` and end exactly at `goal`.
 
-        Joints missing from `goal` keep their start value. Speed is capped at
-        cfg.max_joint_speed_dps; a non-positive or non-finite speed or tick raises ValueError.
+        Joints missing from `goal` keep their start value. Two caps hold: joint speed at
+        cfg.max_joint_speed_dps (or less, per `max_speed_dps`) and gripper tip speed at
+        cfg.max_ee_speed_mps * `ee_speed_scale` (the caller's speed scale, so slowing a move
+        slows both caps); the tip cap slows a move by adding waypoints, never rejects it
+        (SafetyViolation only if that needs more than MAX_WAYPOINTS). A non-positive or
+        non-finite speed or tick raises ValueError.
         """
         if not (math.isfinite(max_speed_dps) and max_speed_dps > 0):
             raise ValueError(f"max_speed_dps must be finite and > 0, got {max_speed_dps}")
@@ -58,10 +67,24 @@ class Envelope:
         speed = min(max_speed_dps, self.cfg.max_joint_speed_dps)
         delta = max(abs(goal[n] - start[n]) for n in goal)
         n = max(1, math.ceil(delta / (speed * tick_s) - 1e-9))
-        return [
-            {name: start[name] + (goal[name] - start[name]) * i / n for name in goal}
-            for i in range(1, n + 1)
-        ]
+        if not (math.isfinite(ee_speed_scale) and ee_speed_scale > 0):
+            raise ValueError(f"ee_speed_scale must be finite and > 0, got {ee_speed_scale}")
+        cap = self.cfg.max_ee_speed_mps * ee_speed_scale * tick_s  # max tip step per tick, metres
+        while True:
+            if n > MAX_WAYPOINTS:
+                raise SafetyViolation(
+                    f"move needs more than {MAX_WAYPOINTS} waypoints to keep the tip under "
+                    f"{self.cfg.max_ee_speed_mps * ee_speed_scale} m/s"
+                )
+            wps = [
+                {name: start[name] + (goal[name] - start[name]) * i / n for name in goal}
+                for i in range(1, n + 1)
+            ]
+            tips = [np.asarray(self.kin.fk_points(w)["gripper_tip"]) for w in [start, *wps]]
+            worst = max(float(np.linalg.norm(b - a)) for a, b in itertools.pairwise(tips))
+            if worst <= cap:
+                return wps
+            n = max(n + 1, math.ceil(n * worst / cap))
 
     def deficits(self, wp: dict[str, float]) -> dict[str, tuple[float, str]]:
         """Every envelope term of `wp`: normalised deficit (0.0 when satisfied) and its text.

@@ -29,6 +29,11 @@ SAFETY = (
     "Every move is safety-checked by the daemon (joint limits, table, workspace box, speed "
     "caps) and may be rejected; a rejection is returned as text with the reason, not as an error."
 )
+MAX_CELL_TIMEOUT_S = 600  # longest explicit run_python timeout_s
+SLOW = (
+    "Moves are capped by joint speed and gripper tip speed, so low `speed` values and recovery "
+    "moves near the table can take tens of seconds or minutes."
+)
 FRAME = "Positions are in metres in the robot base frame (x forward, y left, z up)."
 SPEED = {"type": "number", "description": "Speed scale in (0, 1], default 1.0."}
 
@@ -206,9 +211,8 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
         timeout = args.get("timeout_s")
         if timeout is not None:
             timeout = _num(args, "timeout_s")
-            cap = getattr(ctx.session, "timeout_s", None)
-            if timeout < 1 or (cap is not None and timeout > cap):
-                raise _Bad(f"timeout_s must be between 1 and {cap if cap else 'the session limit'}")
+            if not 1 <= timeout <= MAX_CELL_TIMEOUT_S:
+                raise _Bad(f"timeout_s must be between 1 and {MAX_CELL_TIMEOUT_S}")
         res = ctx.session.run(code, timeout)
         parts = [res.stdout] if res.stdout else []
         if res.error:
@@ -280,19 +284,19 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          _schema({}), robot_state),
         ("move_joints", ("Move the arm to absolute joint angles in degrees (gripper 0 closed to "
          f"100 open). Joints: {', '.join(JOINTS)}; unlisted joints keep their value. {SAFETY} "
-         "Blocks until the move ends and returns done, rejected, stopped or watchdog."),
+         f"{SLOW} Blocks until the move ends and returns done, rejected, stopped or watchdog."),
          _schema({"joints": {"type": "object", "description": "Joint name to degrees.",
                              "additionalProperties": {"type": "number"}}, "speed": SPEED},
                  ["joints"]), move_joints),
         ("move_to", (f"Move the gripper tip to x, y, z. {FRAME} Orientation is optional: give all "
          "three of roll, pitch, yaw (radians) or none of them (position only); giving only some "
-         f"is an error. {SAFETY} Blocks until the move ends and returns done, rejected, stopped "
-         "or watchdog."),
+         f"is an error. {SAFETY} {SLOW} Blocks until the move ends and returns done, rejected, "
+         "stopped or watchdog."),
          _schema({"x": {"type": "number", "description": "metres, forward"},
                                   "y": {"type": "number", "description": "metres, left"},
                                   "z": {"type": "number", "description": "metres, up"},
                                   **rpy, "speed": SPEED}, ["x", "y", "z"]), move_to),
-        ("move_delta", (f"Move the gripper tip by a relative offset. {FRAME} {SAFETY}"),
+        ("move_delta", (f"Move the gripper tip by a relative offset. {FRAME} {SAFETY} {SLOW}"),
          _schema({"dx": {"type": "number", "description": "metres, forward"},
                   "dy": {"type": "number", "description": "metres, left"},
                   "dz": {"type": "number", "description": "metres, up"}, "speed": SPEED}),
@@ -300,7 +304,7 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
         ("gripper", (f"Set the gripper opening: 0 is closed, 100 is fully open. {SAFETY}"),
          _schema({"opening": {"type": "number", "description": "0 (closed) to 100 (open)."}},
                  ["opening"]), gripper),
-        ("home", (f"Move the arm to its configured home pose. {SAFETY}"),
+        ("home", (f"Move the arm to its configured home pose. {SAFETY} {SLOW}"),
          _schema({}), home),
         ("stop", ("After calling this you cannot move again in this run; use it only to halt "
                   "something unsafe, then call finish. It halts the arm immediately and holds "
@@ -310,9 +314,12 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          "Preloaded: `robot` (move_to, move_joints, gripper, ...), `cams` (grab, grab_all), "
          "`np`, `cv2` and `show(img)` to return an RGB uint8 image to you. Saved skills import "
          "with `from orah_lib import name`. Output is truncated when very long; on timeout the "
-         "arm is stopped and the code interrupted. Moves are safety-checked and may be rejected."),
+         "arm is stopped and the code interrupted. Moves are safety-checked and may be rejected. "
+         "timeout_s defaults to the session limit (default 60 s, max 600 s). Code that moves the "
+         "arm should pass a timeout_s long enough for its moves (slow moves can take minutes); "
+         "a timeout stops the arm."),
          _schema({"code": {"type": "string", "description": "Python source to execute."},
-                  "timeout_s": {"type": "number", "description": "Time limit in seconds."}},
+                  "timeout_s": {"type": "number", "description": "Time limit in seconds, 1 to 600; omit for the session default."}},
                  ["code"]), run_python),
         ("list_compute", ("List the extra compute machines configured for this robot. Dispatching "
          "jobs to them is not supported yet."),

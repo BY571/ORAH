@@ -339,10 +339,17 @@ def test_stopped_move_says_cannot_clear(ctx, tools):
         tools["home"].handler({}).text
 
 
-@pytest.mark.parametrize("t", [0, 0.5, 61, -3, "x"])
+@pytest.mark.parametrize("t", [0, 0.5, 601, -3, "x"])
 def test_run_python_timeout_range(ctx, tools, t):
     assert tools["run_python"].handler({"code": "1", "timeout_s": t}).text.startswith("error:")
     assert ctx.session.calls == []
+
+
+def test_run_python_timeout_above_session_default_allowed(ctx, tools):
+    tools["run_python"].handler({"code": "1", "timeout_s": 300})
+    assert ctx.session.calls == [("1", 300)]
+    tools["run_python"].handler({"code": "2"})
+    assert ctx.session.calls[-1] == ("2", None)  # omitted: the session default applies
 
 
 def test_no_file_level_noqa():
@@ -350,3 +357,15 @@ def test_no_file_level_noqa():
 
     import orah.tools as m
     assert "ruff: noqa" not in Path(m.__file__).read_text()
+
+
+@pytest.mark.parametrize("name", ["move_joints", "move_to", "move_delta", "home"])
+def test_move_tools_warn_slow_moves(tools, name):
+    d = tools[name].description
+    assert "tip speed" in d and "tens of seconds" in d
+
+
+def test_run_python_description_mentions_move_timeout(tools):
+    d = tools["run_python"].description
+    assert "timeout_s long enough for its moves" in d and "timeout stops the arm" in d
+    assert "default 60 s" in d and "max 600 s" in d
