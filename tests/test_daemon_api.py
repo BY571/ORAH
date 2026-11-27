@@ -221,6 +221,24 @@ def test_operator_client_run_start_auto_resumes(daemon_client, client):
     assert c.get("/state").json()["stop_latched"] is False
 
 
+def test_backend_error_mid_move_is_a_move_result_not_500(daemon_factory):
+    class Flaky(FakeArm):
+        n = 0
+
+        def write_joints(self, target):
+            Flaky.n += 1
+            if Flaky.n == 3:
+                raise OSError("serial write failed")
+            super().write_joints(target)
+
+    arm = Flaky(initial=DAEMON_HOME)
+    arm.connect()
+    c = daemon_factory(arm=arm)
+    r = c.post("/move/joints", json={"joints": {"shoulder_pan": 30.0}})
+    assert r.status_code == 200
+    assert r.json()["status"] == "error" and "serial write failed" in r.json()["reason"]
+
+
 def test_relax_and_heartbeat(daemon_client):
     c = daemon_client
     assert c.post("/heartbeat").json() == {"ok": True}

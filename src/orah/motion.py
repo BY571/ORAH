@@ -19,6 +19,8 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
   watchdog trip holds and latches the stop like `stop()` does.
 - From a start outside the envelope only recovery paths are allowed (see
   `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
+- A backend exception mid move (a failing bus) is caught: the controller writes a hold at
+  the last commanded waypoint (best effort) and the move returns status "error".
 - Torque is enabled when the controller is created; only `relax()` disables it. A move
   enables it again only when it is off (after relax), never while it is on: re-enabling
   re-aligns the arm goals with the present (gravity-sagged) pose.
@@ -54,7 +56,7 @@ LATCHED_WATCHDOG = (
     f"{MUST_RESUME} before it can move again"
 )
 
-Status = Literal["done", "stopped", "rejected", "watchdog"]
+Status = Literal["done", "stopped", "rejected", "watchdog", "error"]
 
 
 @dataclass
@@ -112,6 +114,7 @@ class MotionController:
         self._resumable_epoch: int | None = None  # epoch of a stop that set a free latch
         self._latched_by: str | None = None
         self._relaxing = False
+        self._last_written: dict[str, float] | None = None  # by the running move
         self._last_beat = time.monotonic()
         with self._io:  # connect leaves torque on (R16); make it explicit and known
             first = self.arm.read_joints()
@@ -346,7 +349,12 @@ class MotionController:
                 self.envelope.check_path(waypoints, start=start)
             except (_Reject, SafetyViolation) as exc:
                 return MoveResult("rejected", str(exc), current)
-            status = self._run(waypoints)
+            try:
+                status = self._run(waypoints)
+            except Exception as exc:  # noqa: BLE001 - a bus failure is a result, not a 500
+                reason = (f"arm backend error during the move: {type(exc).__name__}: {exc}; "
+                          "the arm holds at the last commanded waypoint (best effort)")
+                return MoveResult("error", reason, self._read_or(current))
             if status == "watchdog":  # a lost client must not get its arm moved again
                 with self._state:
                     self._latch("watchdog", LATCHED_WATCHDOG)
@@ -358,9 +366,26 @@ class MotionController:
                 self._idle.set()
             self._slot.release()
 
+    def _read_or(self, fallback: dict[str, float]) -> dict[str, float]:
+        try:
+            return self._read()
+        except Exception:  # noqa: BLE001 - the bus may still be failing
+            return fallback
+
     def _run(self, waypoints: list[dict[str, float]]) -> Status:
         if self._stop.is_set():  # stopped while planning: nothing commanded yet
             return "stopped"
+        try:
+            return self._drive(waypoints)
+        except Exception:
+            try:  # best effort: hold where the arm was last commanded
+                self._hold(self._last_written)
+            except Exception:  # noqa: BLE001, S110 - the original error is reported
+                pass
+            raise
+
+    def _drive(self, waypoints: list[dict[str, float]]) -> Status:
+        self._last_written = None
         with self._io:
             if not self._torque:  # only after relax; re-enabling re-aligns the arm goals
                 self.arm.set_torque(True, gripper_goal=self._cmd_gripper)
@@ -377,7 +402,7 @@ class MotionController:
                 return status
             with self._io:
                 self.arm.write_joints(wp)
-            last = wp
+            last = self._last_written = wp
             self._cmd_gripper = wp.get("gripper", self._cmd_gripper)
         return "done"
 

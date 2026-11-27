@@ -125,6 +125,9 @@ def _move_text(res: Any) -> ToolResult:
     text = f"move {status}" + (f": {reason}" if reason else "")
     if status == "rejected":
         text += " (the arm did not move; adjust the target and try again)"
+    elif status == "error":
+        text += (" (the move failed part way; call robot_state to see where the arm is "
+                 "before moving again)")
     elif status in ("stopped", "watchdog"):
         text += f". The arm halted and holds; {RESUME_HINT}."
     if res.final_joints:
@@ -284,14 +287,14 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          _schema({}), robot_state),
         ("move_joints", ("Move the arm to absolute joint angles in degrees (gripper 0 closed to "
          f"100 open). Joints: {', '.join(JOINTS)}; unlisted joints keep their value. {SAFETY} "
-         f"{SLOW} Blocks until the move ends and returns done, rejected, stopped or watchdog."),
+         f"{SLOW} Blocks until the move ends and returns done, rejected, stopped, watchdog or error."),
          _schema({"joints": {"type": "object", "description": "Joint name to degrees.",
                              "additionalProperties": {"type": "number"}}, "speed": SPEED},
                  ["joints"]), move_joints),
         ("move_to", (f"Move the gripper tip to x, y, z. {FRAME} Orientation is optional: give all "
          "three of roll, pitch, yaw (radians) or none of them (position only); giving only some "
          f"is an error. {SAFETY} {SLOW} Blocks until the move ends and returns done, rejected, "
-         "stopped or watchdog."),
+         "stopped, watchdog or error."),
          _schema({"x": {"type": "number", "description": "metres, forward"},
                                   "y": {"type": "number", "description": "metres, left"},
                                   "z": {"type": "number", "description": "metres, up"},

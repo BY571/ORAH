@@ -292,6 +292,34 @@ def test_move_after_relax_reenables_once_holding_present_gripper(kin):
     assert {wp["gripper"] for wp in arm.history[-3:]} == {45.0}
 
 
+class FlakyArm(SignalArm):
+    """The serial bus fails on the n-th write of a move (a cable glitch mid move)."""
+
+    def __init__(self, fail_at, **kw):
+        super().__init__(**kw)
+        self.fail_at, self.writes = fail_at, 0
+
+    def write_joints(self, target):
+        self.writes += 1
+        if self.writes == self.fail_at:
+            raise OSError("serial write failed")
+        super().write_joints(target)
+
+
+def test_backend_error_mid_move_holds_and_returns_error(kin):
+    arm = FlakyArm(5, initial=HOME)
+    arm.connect()
+    cfg = _cfg()
+    ctl = MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0,
+                           tick_s=TICK)
+    res = ctl.move_joints(FAR)
+    assert res.status == "error"
+    assert "serial write failed" in res.reason
+    assert len(arm.history) == 5 and arm.history[-1] == arm.history[-2]  # 4 waypoints + hold
+    assert ctl.moving is False
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"  # the slot was released
+
+
 def test_relax_disables_torque(kin):
     arm, ctl = _make(kin)
     assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"

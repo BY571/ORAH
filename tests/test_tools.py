@@ -194,6 +194,13 @@ def test_rejected_move_is_text_with_reason(ctx, tools):
     assert not r.text.startswith("error:") and "rejected" in r.text and "below table" in r.text
 
 
+def test_backend_error_move_is_text_not_a_tool_error(ctx, tools):
+    ctx.robot.result = MoveResult("error", "arm backend error during the move: OSError: io")
+    r = tools["move_delta"].handler({"dz": -0.01})
+    assert not r.text.startswith("error:")
+    assert r.text.startswith("move error: arm backend error") and "robot_state" in r.text
+
+
 @pytest.mark.parametrize("status", ["stopped", "watchdog"])
 def test_stopped_tells_operator_resume(ctx, tools, status):
     ctx.robot.result = MoveResult(status, "stop requested")

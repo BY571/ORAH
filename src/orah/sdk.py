@@ -1,6 +1,6 @@
 """HTTP clients for orahd: `Robot` and `Cameras`, the only API agent code uses.
 
-Non-`done` move results (stopped, rejected, watchdog) are returned, never raised, so agent
+Non-`done` move results (stopped, rejected, watchdog, error) are returned, never raised, so agent
 code can branch on `result.status`. Transport and protocol errors raise `OrahError`.
 Heartbeats are sent from a background thread only while a move call is blocked.
 """
