@@ -110,6 +110,7 @@ class Ctx:
 
 OK = {"ok": True}
 CAMERA_CLOSE_WAIT_S = 1.0
+SHUTDOWN_VERDICT = {"solved": None, "note": "orahd shut down"}
 
 
 def _warn(msg: str) -> None:
@@ -130,8 +131,9 @@ def create_app(
     `bind_host` (default `cfg.daemon.host`) is the address the server listens on; the Host
     header is checked only when it is a loopback address.
 
-    `app.state` exposes `arm`, `cameras`, `ctl`, `runs` and `shutdown()` (stop and hold,
-    close the cameras, disconnect the arm with torque left on).
+    `app.state` exposes `arm`, `cameras`, `ctl`, `runs` and `shutdown()` (stop and hold, end
+    the active run with SHUTDOWN_VERDICT, close the cameras, disconnect the arm with torque
+    left on).
     """
     if arm is None:
         arm = make_arm(cfg.robot)
@@ -393,6 +395,12 @@ def create_app(
         try:
             ctl.stop()  # halt any move; the arm holds with torque on
         finally:
+            active = runs.active_run()
+            if active:  # a run left open would look unfinished forever
+                try:
+                    runs.end_run(active, dict(SHUTDOWN_VERDICT))
+                except (RunAlreadyEnded, OSError, ValueError) as exc:
+                    _warn(f"could not end run {active}: {exc}")
             for name, cam in cameras.items():
                 locked = cam_locks[name].acquire(timeout=CAMERA_CLOSE_WAIT_S)
                 try:

@@ -249,6 +249,18 @@ def test_second_end_of_a_run_is_409_and_keeps_the_verdict(daemon_client):
     assert verdict == {"solved": True}
 
 
+def test_shutdown_ends_the_active_run(tmp_path):
+    arm = FakeArm(initial=DAEMON_HOME)
+    arm.connect()
+    app = create_app(daemon_config(), arm=arm, cameras={}, runs_dir=tmp_path / "runs",
+                     tick_s=0.005)
+    run_id = app.state.runs.start_run("t", "a", "cli")
+    app.state.shutdown()
+    meta = json.loads((tmp_path / "runs" / run_id / "meta.json").read_text())
+    assert "ended" in meta
+    assert meta["verdict"] == {"solved": None, "note": "orahd shut down"}
+
+
 def test_relax_and_heartbeat(daemon_client):
     c = daemon_client
     assert c.post("/heartbeat").json() == {"ok": True}
