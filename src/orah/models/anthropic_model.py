@@ -8,6 +8,13 @@ from orah.config import AgentCfg
 from orah.models.base import ImagePart, Message, ToolCall, ToolSpec, read_api_key
 
 MAX_TOKENS = 4096
+# The API rejects empty (or whitespace only) text blocks; a turn with nothing else to send
+# carries this placeholder. Applied on every conversion, so replays stay identical.
+NO_TEXT = "(no text)"
+
+
+def _text(text: str) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": text}] if text and text.strip() else []
 
 
 def _image_blocks(images: list[ImagePart]) -> list[dict[str, Any]]:
@@ -39,21 +46,17 @@ def _to_anthropic(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
         if m.role == "system":
             system_parts.append(m.text)
         elif m.role == "user":
-            blocks = ([{"type": "text", "text": m.text}] if m.text else []) + _image_blocks(
-                m.images
-            )
-            add_user(blocks or [{"type": "text", "text": ""}])
+            blocks = _text(m.text) + _image_blocks(m.images)
+            add_user(blocks or [{"type": "text", "text": NO_TEXT}])
         elif m.role == "assistant":
-            blocks = [{"type": "text", "text": m.text}] if m.text else []
+            blocks = _text(m.text)
             blocks += [
                 {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.args}
                 for tc in m.tool_calls
             ]
-            out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
+            out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": NO_TEXT}]})
         else:
-            content = ([{"type": "text", "text": m.text}] if m.text else []) + _image_blocks(
-                m.images
-            )
+            content = _text(m.text) + _image_blocks(m.images)
             block: dict[str, Any] = {"type": "tool_result", "tool_use_id": m.tool_call_id}
             if content:
                 block["content"] = content

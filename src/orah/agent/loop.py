@@ -2,7 +2,9 @@
 
 Every message is appended to a JSONL transcript (images stored as frame files next to it).
 Only the newest `max_images_in_context` images are sent to the model; older ones become a
-text note with their path, so long runs do not overflow the context.
+text note with their path, and each tool result's text is cut to its head and tail
+(MAX_RESULT_CHARS, with a marker naming the transcript), so long runs do not overflow the
+context. The transcript keeps everything in full.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ __all__ = ["AgentLoop", "LoopOutcome", "encode_frame"]
 MAX_SIDE = 640
 NO_TOOL_NUDGE = "No tool call in your last message. To continue, call a tool."
 HALTED_MOVE = re.compile(r"^move (stopped|watchdog)\b")
+MAX_RESULT_CHARS = 8_000  # of each tool result's text in the model context (full in transcript)
 
 
 @dataclass
@@ -199,10 +202,19 @@ class AgentLoop:
         self._add(Message(role="tool", text=text, tool_call_id=call_id))
         self._skip(rest, "an earlier call in the same turn ended it")
 
+    def _cap(self, m: Message) -> Message:
+        if m.role != "tool" or len(m.text) <= MAX_RESULT_CHARS:
+            return m
+        marker = (f"\n... [{len(m.text) - MAX_RESULT_CHARS} chars omitted; the full result is "
+                  f"in {self.transcript_path.name}] ...\n")
+        half = MAX_RESULT_CHARS // 2
+        return dataclasses.replace(m, text=m.text[:half] + marker + m.text[-half:])
+
     def _context(self) -> list[Message]:
         keep = self.max_images
         out: list[Message] = []
         for m in reversed(self.messages):
+            m = self._cap(m)
             if not m.images:
                 out.append(m)
                 continue

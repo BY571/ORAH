@@ -188,3 +188,19 @@ def test_assistant_text_event_truncated(tmp_path):
     loop.step_until({"finish"})
     assert 2000 <= len(events[0][1]["text"]) < 2100
     assert loop.messages[-1].text == "y" * 5000  # the transcript keeps the full text
+
+
+def test_long_tool_result_is_capped_in_context_but_kept_in_transcript(tmp_path):
+    big = "HEAD-" + "x" * 50_000 + "-TAIL"
+    calls = []
+    model = ScriptedModel([say("", ("run_python", {})), say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("run_python", calls, ToolResult(big))],
+                     tmp_path / "transcript.jsonl")
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    sent = next(m for m in model.calls[1][0] if m.role == "tool").text
+    assert len(sent) <= 8_200
+    assert sent.startswith("HEAD-") and sent.endswith("-TAIL")
+    assert "transcript.jsonl" in sent and "omitted" in sent
+    rows = [json.loads(line) for line in (tmp_path / "transcript.jsonl").read_text().splitlines()]
+    assert [r["text"] for r in rows if r["role"] == "tool"] == [big]
