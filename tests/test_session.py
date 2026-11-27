@@ -402,6 +402,21 @@ def test_kernel_stop_over_operator_latch_cannot_resume_it(live_daemon, session):
     assert app.state.ctl.stop_latched
 
 
+def test_interrupt_from_another_thread_ends_the_cell_now(session):
+    import threading
+
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=session.run("import time; time.sleep(30)")))
+    t0 = time.monotonic()
+    t.start()
+    time.sleep(1.0)
+    session.interrupt()
+    t.join(10)
+    assert not t.is_alive() and time.monotonic() - t0 < 8
+    assert "KeyboardInterrupt" in (box["r"].error or "")
+    assert session.run("print(1 + 1)").stdout.strip() == "2"
+
+
 def test_concurrent_runs_are_serialised(session):
     import threading
 

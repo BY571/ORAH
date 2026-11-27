@@ -46,7 +46,7 @@ from orah.netguard import LOOPBACK_HOSTS, host_name, is_loopback
 STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 _RUN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-END_JOIN_S = 30.0  # how long shutdown waits for the engine thread before stopping the arm
+END_JOIN_S = 30.0  # how long shutdown waits for the engine to end the run (arm stopped first)
 MAX_EVENTS = 5000  # per run; older events are dropped and replay starts with a marker
 EXIT_VERDICT = {"solved": None, "note": "interrupted: dashboard exit"}
 ARM_FIELDS = ("stop_latched", "latched_by", "stop_reason", "moving", "torque", "error")
@@ -292,7 +292,7 @@ class _Desk:
                 self.engine = engine
                 ending = self.info["ending"]
             if ending:  # End pressed while the engine was being built
-                engine.cancel()
+                engine.cancel(halt=self.operator.stop)
             engine.run(task)
         except RunRefused as exc:
             self.local("error", {"message": str(exc)})
@@ -313,8 +313,8 @@ class _Desk:
             engine = self.engine
             self._append_locked(time.time(), self.info["phase"], "ending", {})
         self.gate.end()
-        if engine is not None:
-            engine.cancel()
+        if engine is not None:  # stops the arm now (as the operator) and interrupts the cell
+            engine.cancel(halt=self.operator.stop)
 
     def answer(self, kind: str, value: Any, seq: int | None) -> None:
         why = self.gate.answer(kind, value, seq)
@@ -322,9 +322,9 @@ class _Desk:
             raise HTTPException(409, why)
 
     def shutdown(self) -> None:
-        """Server exit: end the run and give the engine time to clean up. If it does not
-        return (a hung model call), stop the arm, shut its kernel down and end the run in
-        orahd as the operator."""
+        """Server exit: end the run (which stops the arm and interrupts the code at once) and
+        give the engine time to clean up. If it does not return (a hung model call), stop the
+        arm again, shut its kernel down and end the run in orahd as the operator."""
         self.closing.set()
         thread = self.thread
         if thread is not None and thread.is_alive():

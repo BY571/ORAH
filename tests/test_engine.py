@@ -94,6 +94,9 @@ class FakeSession:
         self.shut = True
         self.log.append("shutdown")
 
+    def interrupt(self):
+        self.log.append("interrupt")
+
 
 class Gate:
     """Scripted operator: answers in order; every wait advances the clock by 100 s."""
@@ -357,6 +360,30 @@ def test_cancel_ends_run(env):
     assert len(model.calls) == 1
     assert res.solved is False
     assert "ended by the operator" in env.robot.ended[-1]["note"]
+
+
+def test_cancel_stops_the_arm_and_interrupts_the_kernel_at_once(env):
+    eng, model, _gate = env.build([say("", ("observe", {})), say("", ("observe", {}))], {})
+    seen = {}
+
+    def on_call():
+        eng.cancel()
+        seen["log"] = list(env.log)  # before the engine winds down
+
+    model.on_call = on_call
+    eng.run(TASK)
+    assert seen["log"][-2:] == ["stop", "interrupt"]
+    assert "end_run" not in seen["log"]
+    assert env.log.index("interrupt") < env.log.index("end_run")
+
+
+def test_cancel_with_halt_uses_the_operator_stop(env):
+    eng, model, _gate = env.build([say("", ("observe", {})), say("", ("observe", {}))], {})
+    halts = []
+    model.on_call = lambda: eng.cancel(halt=lambda: halts.append("operator stop"))
+    eng.run(TASK)
+    assert halts == ["operator stop"]
+    assert env.robot.stops == 0
 
 
 def test_critic_and_both_modes(env):

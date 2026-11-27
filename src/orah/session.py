@@ -226,6 +226,17 @@ class CodeSession:
             if self._km is not None:
                 self.restart()
 
+    def interrupt(self) -> None:
+        """Interrupt the running cell now, from any thread (run() holds the lock); the cell
+        returns with a KeyboardInterrupt error and the session stays usable."""
+        km = self._km
+        if km is None:
+            return
+        try:
+            km.interrupt_kernel()
+        except Exception as exc:  # noqa: BLE001 - kernel gone: nothing is running
+            warnings.warn(f"orah: kernel interrupt: {exc}", stacklevel=2)
+
     def shutdown(self) -> None:
         self._kill()
         self._http.close()
