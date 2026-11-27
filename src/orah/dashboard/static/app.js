@@ -1,0 +1,582 @@
+// ORAH run desk. Plain JS: follows /api/events (SSE), posts operator actions.
+"use strict";
+
+const BASELINE = "place the green cube in the grey bin";
+const STEP_LIMIT_REASON = "explore step limit reached";
+const PHASE_WORDS = {
+  idle: "Idle", starting: "Starting", explore: "Explore",
+  awaiting_acceptance: "Awaiting acceptance", inference: "Inference",
+  judging: "Judging", paused: "Paused", done: "Done",
+};
+const MOVES = new Set(["move_joints", "move_to", "move_delta", "gripper", "home"]);
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = text;
+  return n;
+};
+
+let run = null; // per run view state, rebuilt on every stream reset
+
+function freshRun() {
+  return {
+    task: null, judge: null, runId: null, phase: "idle", ending: false, closed: false,
+    step: 0, openCalls: [], attempt: 0, pauseReason: null,
+    timer: { explore_s: 0, inference_s: 0, running: null, t: 0 },
+  };
+}
+
+// ---- formatting -------------------------------------------------------------------------
+
+function clock(s) {
+  if (s === null || s === undefined || isNaN(s)) return "--";
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return String(m).padStart(2, "0") + ":" + r.toFixed(1).padStart(4, "0");
+}
+function secs(s) {
+  if (s === null || s === undefined) return "-";
+  return s < 60 ? s.toFixed(1) + " s" : clock(s);
+}
+function firstLines(text, n) {
+  const lines = String(text || "").split("\n");
+  return lines.slice(0, n).join("\n") + (lines.length > n ? "\n…" : "");
+}
+function short(text, n) {
+  const t = String(text || "");
+  return t.length > n ? t.slice(0, n) + "…" : t;
+}
+function fmtNum(x) {
+  return typeof x === "number" ? (Math.round(x * 1000) / 1000).toString() : String(x);
+}
+function solvedWord(v) {
+  return v === true ? "solved" : v === false ? "not solved" : "undecided";
+}
+
+// ---- timeline ---------------------------------------------------------------------------
+
+function timeline() { return $("timeline"); }
+
+function clearTimeline() {
+  const tl = timeline();
+  tl.innerHTML = "";
+  tl.appendChild(el("li", "empty", "Start a run to follow the agent here."));
+}
+
+function addStep(kind, tag, cls) {
+  const tl = timeline();
+  const empty = tl.querySelector(".empty");
+  if (empty) empty.remove();
+  run.step += 1;
+  const li = el("li", "step " + (cls || ""));
+  li.dataset.kind = kind;
+  li.appendChild(el("span", "num", String(run.step).padStart(2, "0")));
+  li.appendChild(el("span", "tag", tag));
+  const body = el("div", "body");
+  li.appendChild(body);
+  const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+  tl.appendChild(li);
+  if (nearBottom && live) li.scrollIntoView({ block: "nearest" });
+  return body;
+}
+
+function addDivider(text, t) {
+  const tl = timeline();
+  const empty = tl.querySelector(".empty");
+  if (empty) empty.remove();
+  const li = el("li", "divider");
+  li.appendChild(el("span", "", text));
+  if (t) li.appendChild(el("span", "when", new Date(t * 1000).toLocaleTimeString()));
+  tl.appendChild(li);
+}
+
+function describeCall(name, args) {
+  args = args || {};
+  if (name === "observe") return "look" + (args.cameras ? " · " + [].concat(args.cameras).join(", ") : " · all cameras");
+  if (name === "move_to") {
+    let s = `move_to x ${fmtNum(args.x)} y ${fmtNum(args.y)} z ${fmtNum(args.z)}`;
+    if (args.roll !== undefined) s += ` rpy ${fmtNum(args.roll)} ${fmtNum(args.pitch)} ${fmtNum(args.yaw)}`;
+    return s;
+  }
+  if (name === "move_delta") return `move_delta dx ${fmtNum(args.dx ?? 0)} dy ${fmtNum(args.dy ?? 0)} dz ${fmtNum(args.dz ?? 0)}`;
+  if (name === "move_joints") {
+    const j = args.joints || {};
+    return "move_joints " + Object.keys(j).map((k) => `${k} ${fmtNum(j[k])}`).join(", ");
+  }
+  if (name === "gripper") return `gripper ${fmtNum(args.opening)}`;
+  if (name === "home") return "home";
+  if (name === "save_skill") return `skill ${args.name}${args.description ? " · " + args.description : ""}`;
+  if (name === "save_note") return `note ${args.name}`;
+  if (name === "finish") return "finish";
+  if (name === "stop") return "stop (agent)";
+  const keys = Object.keys(args);
+  return name + (keys.length ? " " + short(JSON.stringify(args), 120) : "");
+}
+
+function tagFor(name) {
+  if (name === "observe") return "look";
+  if (name === "run_python") return "code";
+  if (MOVES.has(name)) return "move";
+  if (name === "save_skill" || name === "save_note") return "save";
+  if (name === "finish") return "finish";
+  if (name === "stop") return "stop";
+  return "tool";
+}
+
+function onToolCall(d) {
+  if (d.name === "request_inference") return; // shown by inference_requested
+  const body = addStep("tool", tagFor(d.name));
+  const args = d.args || {};
+  if (d.name === "run_python") {
+    const code = String(args.code || "");
+    body.appendChild(el("div", "head", firstLines(code, 1) || "run_python"));
+    const det = el("details");
+    det.appendChild(el("summary", "", `code · ${code.split("\n").length} lines`));
+    det.appendChild(el("pre", "", code));
+    body.appendChild(det);
+  } else if (d.name === "save_skill") {
+    body.appendChild(el("div", "head", describeCall(d.name, args)));
+    if (args.code) {
+      const det = el("details");
+      det.appendChild(el("summary", "", "source"));
+      det.appendChild(el("pre", "", String(args.code)));
+      body.appendChild(det);
+    }
+  } else if (d.name === "save_note") {
+    body.appendChild(el("div", "head", describeCall(d.name, args)));
+    if (args.text) body.appendChild(el("p", "result", short(args.text, 300)));
+  } else if (d.name === "finish") {
+    body.appendChild(el("div", "head", "finish"));
+    if (args.summary) body.appendChild(el("p", "say", short(args.summary, 400)));
+  } else {
+    body.appendChild(el("div", "head", describeCall(d.name, args)));
+  }
+  run.openCalls.push({ name: d.name, body });
+}
+
+function onToolResult(d) {
+  const i = run.openCalls.findIndex((c) => c.name === d.name);
+  let body;
+  if (i >= 0) {
+    body = run.openCalls[i].body;
+    run.openCalls.splice(i, 1);
+  } else {
+    if (d.name === "request_inference" || d.name === "finish") return;
+    body = addStep("tool", tagFor(d.name));
+    body.appendChild(el("div", "head", d.name));
+  }
+  const text = String(d.text || "");
+  const lines = MOVES.has(d.name) ? 1 : d.name === "observe" ? 2 : 4;
+  if (text) body.appendChild(el("p", "result", firstLines(text, lines)));
+  const images = d.images || [];
+  if (images.length && run.runId) {
+    const wrap = el("div", "thumbs");
+    for (const p of images) {
+      const url = `/frames/${encodeURIComponent(run.runId)}/${p.split("/").map(encodeURIComponent).join("/")}`;
+      const a = el("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener";
+      const img = el("img");
+      img.src = url; img.alt = p.split("/").pop(); img.loading = "lazy";
+      a.appendChild(img);
+      wrap.appendChild(a);
+    }
+    body.appendChild(wrap);
+  }
+}
+
+function onVerdict(d) {
+  const v = d.verdict || {};
+  const body = addStep("verdict", "verdict", "verdict");
+  body.appendChild(el("div", "head", `Attempt ${d.attempt}: ${solvedWord(v.solved)}`));
+  const parts = [`inference ${secs(d.inference_s)}`, `judge ${v.judge || "-"}`];
+  if (v.attempt_end) parts.push(v.attempt_end);
+  body.appendChild(el("p", "result", parts.join(" · ")));
+  const why = v.note || v.reasons;
+  if (why) body.appendChild(el("p", "say", short(why, 500)));
+}
+
+// ---- phase, timers, action panel --------------------------------------------------------
+
+function setPhase(phase) {
+  run.phase = phase;
+  let word = PHASE_WORDS[phase] || phase;
+  if (run.ending && !run.closed) word = "Ending…";
+  $("phase").textContent = word;
+  $("end").disabled = !run.task || run.closed || run.ending;
+  $("start").disabled = !!run.task && !run.closed;
+}
+
+function renderTimers() {
+  const tm = run.timer;
+  const now = Date.now() / 1000;
+  const live = (k) => tm.running === k && !run.closed ? Math.max(0, now - tm.t) : 0;
+  $("t-explore").textContent = clock(tm.explore_s + live("explore"));
+  $("t-inference").textContent = clock(tm.inference_s + live("inference"));
+  $("timer-explore").classList.toggle("idle", tm.running !== "explore");
+  $("timer-inference").classList.toggle("idle", tm.running !== "inference");
+  $("t-attempt").textContent = run.attempt ? `· attempt ${run.attempt}` : "";
+}
+
+function hideAction() {
+  const a = $("action");
+  a.hidden = true;
+  a.innerHTML = "";
+}
+
+function actionPanel(label, title) {
+  const a = $("action");
+  a.innerHTML = "";
+  a.hidden = false;
+  a.appendChild(el("div", "label", label));
+  a.appendChild(el("h3", "", title));
+  return a;
+}
+
+function showAcceptance(plan) {
+  const a = actionPanel("inference requested", "Reset the scene, then accept or reject.");
+  a.appendChild(el("p", "plan", plan || "(no plan given)"));
+  const note = el("textarea");
+  note.rows = 2; note.placeholder = "Note for the agent (sent with Reject)";
+  a.appendChild(note);
+  const row = el("div", "row");
+  const acc = el("button", "primary", "Accept");
+  acc.type = "button";
+  acc.onclick = () => post("/api/accept", null, "accepted, inference starts");
+  const rej = el("button", "ghost", "Reject with note");
+  rej.type = "button";
+  rej.onclick = () => post("/api/reject", { note: note.value }, "rejected, back to explore");
+  row.append(acc, rej);
+  a.appendChild(row);
+}
+
+function showJudging() {
+  if (run.judge === "critic") {
+    actionPanel(`attempt ${run.attempt}`, "The critic is judging the attempt.");
+    return;
+  }
+  const a = actionPanel(`attempt ${run.attempt} · your verdict`, "Did the attempt solve the task?");
+  if (run.task) a.appendChild(el("p", "plan", run.task));
+  const note = el("textarea");
+  note.rows = 2; note.placeholder = "What you saw (optional)";
+  a.appendChild(note);
+  const row = el("div", "row");
+  const mk = (text, solved, cls) => {
+    const b = el("button", cls, text);
+    b.type = "button";
+    b.onclick = () => post("/api/verdict", { solved, note: note.value }, "verdict sent");
+    return b;
+  };
+  row.append(mk("Solved", true, "primary"), mk("Not solved", false, "ghost"),
+             mk("Unsure", null, "ghost"));
+  a.appendChild(row);
+}
+
+function showPaused(reason) {
+  const stepLimit = reason === STEP_LIMIT_REASON;
+  const a = actionPanel("paused", stepLimit ? "The agent used its explore steps."
+                                            : "The arm is stopped.");
+  a.appendChild(el("p", "", stepLimit
+    ? "Grant another round of explore steps, or end the run."
+    : `${reason}. Make the scene safe, then press Resume; the agent continues.`));
+  const row = el("div", "row");
+  const go = el("button", "primary", stepLimit ? "Continue exploring" : "Resume");
+  go.type = "button";
+  go.onclick = () => post("/api/resume", null, stepLimit ? "continuing" : "resumed");
+  const end = el("button", "ghost", "End run");
+  end.type = "button";
+  end.onclick = endRun;
+  row.append(go, end);
+  a.appendChild(row);
+}
+
+// ---- event handling ---------------------------------------------------------------------
+
+let live = false; // false while a reset replays history (no scrolling, no flashes)
+
+function handle(ev) {
+  const d = ev.data || {};
+  if (ev.run_id) run.runId = ev.run_id;
+  switch (ev.kind) {
+    case "run":
+      run.task = d.task; run.judge = d.judge;
+      $("taskline").textContent = `${d.task} · judge ${d.judge}`;
+      addDivider("run · " + short(d.task, 60), ev.t);
+      setPhase("starting");
+      break;
+    case "phase": {
+      const p = d.phase;
+      if (p === "inference") run.attempt += 1;
+      setPhase(p);
+      if (p === "awaiting_acceptance") { /* panel filled by inference_requested */ }
+      else if (p === "judging") showJudging();
+      else if (p === "paused") { run.pauseReason = d.reason || "paused"; showPaused(run.pauseReason); }
+      else hideAction();
+      if (p === "done") {
+        const body = addStep("over", "end", "over");
+        body.appendChild(el("div", "head", `Run over: ${solvedWord(d.solved)}`));
+        const tm = d.timing;
+        if (tm) {
+          body.appendChild(el("p", "result",
+            `explore ${secs(tm.explore_s)} · first ask ${secs(tm.first_request_s)} · ` +
+            `attempts ${(tm.attempts || []).length}`));
+        }
+        if (d.note) body.appendChild(el("p", "say", d.note));
+      } else {
+        const what = p === "paused" ? `paused · ${d.reason || ""}` :
+          p === "inference" ? `inference · attempt ${run.attempt}` : (PHASE_WORDS[p] || p);
+        addDivider(what, ev.t);
+      }
+      break;
+    }
+    case "timer":
+      run.timer = { explore_s: d.explore_s || 0, inference_s: d.inference_s || 0,
+                    running: d.running, t: ev.t };
+      renderTimers();
+      break;
+    case "assistant_text": {
+      const body = addStep("say", "say");
+      body.appendChild(el("p", "say", short(d.text, 600)));
+      break;
+    }
+    case "tool_call": onToolCall(d); break;
+    case "tool_result": onToolResult(d); break;
+    case "inference_requested": {
+      const body = addStep("ask", "ask", "ask");
+      body.appendChild(el("div", "head", "requests an inference attempt"));
+      body.appendChild(el("p", "plan", d.plan));
+      showAcceptance(d.plan);
+      break;
+    }
+    case "verdict": onVerdict(d); break;
+    case "error": {
+      const body = addStep("note", "note");
+      body.appendChild(el("p", "result", d.message));
+      break;
+    }
+    case "ending":
+      run.ending = true;
+      setPhase(run.phase);
+      flash("ending the run…");
+      break;
+    case "closed":
+      run.closed = true; run.ending = false;
+      run.timer.running = null;
+      hideAction();
+      setPhase(run.phase === "done" ? "done" : run.phase);
+      renderTimers();
+      if (live) loadHistory();
+      break;
+  }
+}
+
+function connect() {
+  const es = new EventSource("/api/events");
+  es.addEventListener("reset", () => {
+    live = false;
+    run = freshRun();
+    clearTimeline();
+    hideAction();
+    $("taskline").textContent = "No run in progress.";
+    setPhase("idle");
+    renderTimers();
+    setTimeout(() => { live = true; }, 300);
+  });
+  es.onmessage = (m) => {
+    try { handle(JSON.parse(m.data)); } catch (err) { console.error(err); }
+  };
+}
+
+// ---- actions ----------------------------------------------------------------------------
+
+let flashTimer = null;
+function flash(text) {
+  const f = $("flash");
+  f.textContent = text;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { f.textContent = ""; }, 6000);
+}
+
+async function post(path, body, ok) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body === null || body === undefined ? "{}" : JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { flash(data.detail || `failed (${r.status})`); return null; }
+    if (ok) flash(ok);
+    pollState();
+    return data;
+  } catch (err) {
+    flash("dashboard not reachable");
+    return null;
+  }
+}
+
+function endRun() {
+  post("/api/end", null, "ending the run…");
+}
+
+$("stop").onclick = () => post("/api/stop", null, "arm stopped: it holds; press Resume to move again");
+$("resume").onclick = () => post("/api/resume", null, "resumed");
+$("end").onclick = endRun;
+$("baseline").onclick = () => { $("task").value = BASELINE; $("task").focus(); };
+$("task-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const task = $("task").value.trim();
+  if (!task) { flash("type a task first"); return; }
+  const res = await post("/api/runs", { task, judge: $("judge").value }, "run started");
+  if (res) {
+    historyTask = res.task;
+    loadHistory();
+  }
+};
+$("history-task").onchange = (e) => { historyTask = e.target.value; loadHistory(); };
+
+// ---- arm state --------------------------------------------------------------------------
+
+async function pollState() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    const arm = s.arm || {};
+    const line = $("armline");
+    if (arm.error) {
+      line.textContent = "orahd · not reachable";
+      line.classList.remove("held");
+    } else if (arm.stop_latched) {
+      line.textContent = `arm · stopped by ${arm.latched_by || "unknown"} · holding`;
+      line.classList.add("held");
+    } else {
+      line.textContent = `arm · ready${arm.moving ? " · moving" : ""}`;
+      line.classList.remove("held");
+    }
+    $("resume").classList.toggle("strong", !!arm.stop_latched);
+  } catch (err) {
+    $("armline").textContent = "dashboard · not reachable";
+  }
+}
+
+// ---- history ----------------------------------------------------------------------------
+
+let historyTask = BASELINE;
+
+async function loadHistory() {
+  let data;
+  try {
+    data = await (await fetch("/api/history?task=" + encodeURIComponent(historyTask))).json();
+  } catch (err) { return; }
+  const sel = $("history-task");
+  const tasks = new Set(data.tasks || []);
+  tasks.add(historyTask);
+  sel.innerHTML = "";
+  for (const t of [...tasks].sort()) {
+    const o = el("option", "", short(t, 60));
+    o.value = t;
+    if (t === historyTask) o.selected = true;
+    sel.appendChild(o);
+  }
+  renderHistory(data.runs || []);
+}
+
+function inferenceOf(r) {
+  const solved = (r.attempts || []).find((a) => a.solved === true);
+  const last = (r.attempts || []).slice(-1)[0];
+  const a = solved || last;
+  return a ? a.inference_s : null;
+}
+
+function renderHistory(rows) {
+  const tb = document.querySelector("#history tbody");
+  tb.innerHTML = "";
+  if (!rows.length) {
+    const tr = el("tr");
+    const td = el("td", "muted", "No runs for this task yet.");
+    td.colSpan = 7;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
+  rows.slice().reverse().forEach((r, i) => {
+    const tr = el("tr");
+    const date = r.start ? new Date(r.start) : null;
+    const cells = [
+      String(rows.length - i).padStart(2, "0"),
+      date && !isNaN(date) ? date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
+        " " + date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "-",
+      secs(r.explore_s), secs(r.first_request_s), String((r.attempts || []).length),
+      secs(inferenceOf(r)), solvedWord(r.solved),
+    ];
+    cells.forEach((c, j) => {
+      const td = el("td", j === 6 && r.solved === true ? "res-solved" : "", c);
+      tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  renderTrend(rows);
+}
+
+function renderTrend(rows) {
+  const box = $("trend");
+  box.innerHTML = "";
+  if (rows.length < 2) return;
+  box.appendChild(el("div", "label chart-label", "inference time per run"));
+  box.appendChild(chart(rows, inferenceOf, "dots"));
+  box.appendChild(el("div", "label chart-label", "explore time per run"));
+  box.appendChild(chart(rows, (r) => r.explore_s, "line"));
+  const legend = el("div", "legend label");
+  legend.append(el("span", "", "● solved"), el("span", "", "○ not solved"));
+  box.appendChild(legend);
+}
+
+// one small chart, its own scale: "dots" marks success, "line" shows the trend
+function chart(rows, value, style) {
+  const W = 560, H = 96, L = 52, R = 10, T = 8, B = 18;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  const vals = rows.map(value).filter((v) => typeof v === "number");
+  const max = Math.max(1, ...vals);
+  const x = (i) => L + (i * (W - L - R)) / (rows.length - 1);
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const mk = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    if (text) n.textContent = text;
+    svg.appendChild(n);
+    return n;
+  };
+  mk("line", { x1: L, y1: H - B, x2: W - R, y2: H - B, class: "axis" });
+  mk("line", { x1: L, y1: T, x2: L, y2: H - B, class: "axis" });
+  mk("text", { x: 0, y: T + 8 }, secs(max));
+  mk("text", { x: 0, y: H - B }, "0");
+  mk("text", { x: L, y: H - 4 }, "run 01");
+  mk("text", { x: W - R, y: H - 4, "text-anchor": "end" }, `run ${String(rows.length).padStart(2, "0")}`);
+  if (style === "line") {
+    const pts = rows.map((r, i) => (typeof value(r) === "number" ? `${x(i)},${y(value(r))}` : null)).filter(Boolean);
+    if (pts.length > 1) mk("polyline", { points: pts.join(" "), class: "line" });
+  }
+  rows.forEach((r, i) => {
+    const v = value(r);
+    if (typeof v !== "number") return;
+    const c = mk("circle", { cx: x(i), cy: y(v), r: style === "dots" ? 4.5 : 2.5,
+      class: "dot " + (style === "line" ? "solved" : r.solved === true ? "solved" : "unsolved") });
+    const t = document.createElementNS(NS, "title");
+    t.textContent = `run ${i + 1}: ${secs(v)}, ${solvedWord(r.solved)}`;
+    c.appendChild(t);
+  });
+  return svg;
+}
+
+// ---- start ------------------------------------------------------------------------------
+
+run = freshRun();
+setPhase("idle");
+renderTimers();
+setInterval(renderTimers, 100);
+setInterval(pollState, 2000);
+pollState();
+loadHistory();
+connect();
