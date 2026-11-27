@@ -16,7 +16,7 @@ import numpy as np
 
 from orah.config import ConfigError, load_config
 from orah.kinematics import Pose
-from orah.motion import MoveResult
+from orah.motion import AGENT_CLIENTS, OPERATOR_ONLY_RESUME, MoveResult
 
 __all__ = ["Cameras", "MoveResult", "OrahError", "Robot"]
 
@@ -209,7 +209,9 @@ class Robot(_Base):
         self._request("POST", "/stop", timeout=10.0)
 
     def resume(self) -> None:
-        """Clear the stop latch so moves are accepted again."""
+        """Clear the stop latch so moves are accepted again (operator clients only)."""
+        if self.client in AGENT_CLIENTS:
+            raise OrahError(OPERATOR_ONLY_RESUME)
         self._request("POST", "/resume", timeout=10.0)
 
     def relax(self) -> None:

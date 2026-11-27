@@ -39,7 +39,13 @@ from orah import paths
 from orah.backends import ArmBackend, CameraBackend, CameraError, make_arm, make_camera
 from orah.config import OrahConfig
 from orah.kinematics import Kinematics, Pose
-from orah.motion import MotionController, MoveResult, controller_limits
+from orah.motion import (
+    AGENT_CLIENTS,
+    OPERATOR_ONLY_RESUME,
+    MotionController,
+    MoveResult,
+    controller_limits,
+)
 from orah.runlog import RunLogger
 from orah.safety import Envelope
 
@@ -289,14 +295,17 @@ def create_app(
 
     @app.post("/stop")
     async def stop(ctx: RunCtx) -> dict:
-        stop_id, already = await control(lambda: ctl.stop(ctx.client), ctx)
-        return {**OK, "stop_id": stop_id, "already_latched": already}
+        stop_id, already, previous = await control(lambda: ctl.stop(ctx.client), ctx)
+        return {**OK, "stop_id": stop_id, "already_latched": already, "latched_by": previous}
 
     @app.post("/resume")
     async def resume(ctx: RunCtx, req: ResumeReq | None = None) -> dict:
         """Without `stop_id`: the operator's unconditional resume. With it: clear only the
         latch set by that stop; a later stop, relax or watchdog trip keeps it (R28)."""
         stop_id = req.stop_id if req is not None else None
+        if stop_id is None and ctx.client in AGENT_CLIENTS:  # R31: agents never clear a latch
+            best_effort("request", {**ctx.request, "refused": OPERATOR_ONLY_RESUME}, ctx.run_id)
+            raise HTTPException(403, OPERATOR_ONLY_RESUME)
 
         def act():
             if ctl.resume(stop_id):

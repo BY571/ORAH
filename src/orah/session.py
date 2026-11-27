@@ -54,7 +54,7 @@ MAX_STDOUT = 50_000
 MAX_ERROR = 20_000
 MAX_IMAGES = 8
 MAX_PNG_BYTES = 5_000_000
-_SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+_SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS")
 OPERATOR_STOPPED = "the operator stopped the arm; ask them to run `orah resume`"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -374,7 +374,8 @@ class CodeSession:
         except (httpx.HTTPError, ValueError) as exc:
             return f"WARNING: could not stop the arm: {exc}"
         if out.get("already_latched", True) or not isinstance(out.get("stop_id"), int):
-            return f"{done}; it was already stopped by the operator, so it stays stopped"
+            by = out.get("latched_by") or "the operator"
+            return f"{done}; it was already stopped by {by}, so it stays stopped"
         self._own_stop = out["stop_id"]
         return f"{done} (moves resume on the next cell)"
 

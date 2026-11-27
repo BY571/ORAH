@@ -562,16 +562,16 @@ def test_watchdog_trip_latches_until_resume(kin):
 
 def test_stop_returns_epoch_and_whether_already_latched(kin):
     _, ctl = _make(kin)
-    first, already = ctl.stop("session")
+    first, already, _ = ctl.stop("session")
     assert already is False
-    second, already = ctl.stop("cli")
-    assert already is True and second == first + 1
+    second, already, prev = ctl.stop("cli")
+    assert already is True and second == first + 1 and prev == "session"
     assert ctl.state()["latched_by"] == "cli"
 
 
 def test_resume_with_stale_stop_id_is_refused(kin):
     _, ctl = _make(kin)
-    own, _ = ctl.stop("session")
+    own, *_ = ctl.stop("session")
     ctl.stop("cli")  # operator stops on top of the session's own stop
     assert ctl.resume(own) is False
     assert ctl.stop_latched and ctl.state()["latched_by"] == "cli"
@@ -581,23 +581,23 @@ def test_resume_with_stale_stop_id_is_refused(kin):
 
 def test_resume_with_current_stop_id_clears(kin):
     _, ctl = _make(kin)
-    own, _ = ctl.stop("session")
+    own, *_ = ctl.stop("session")
     assert ctl.resume(own) is True
     assert not ctl.stop_latched
 
 
 def test_relax_and_watchdog_bump_the_epoch(kin):
     _, ctl = _make(kin, timeout=0.1)
-    own, _ = ctl.stop("session")
+    own, *_ = ctl.stop("session")
     ctl.resume(own)
-    own, _ = ctl.stop("session")
+    own, *_ = ctl.stop("session")
     ctl.relax("cli")
     assert ctl.resume(own) is False and ctl.state()["latched_by"] == "cli"
     ctl.resume()
     ctl.heartbeat()
-    own, _ = ctl.stop("session")
+    own, *_ = ctl.stop("session")
     ctl.resume(own)
-    own2, _ = ctl.stop("session")
+    own2, *_ = ctl.stop("session")
     ctl.resume(own2)
     assert ctl.move_joints(FAR).status == "watchdog"
     assert ctl.resume(own2) is False and ctl.state()["latched_by"] == "watchdog"

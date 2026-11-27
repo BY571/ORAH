@@ -162,7 +162,8 @@ def test_stop_during_move_returns_stopped(tmp_path):
         with httpx.Client(base_url=base, timeout=10) as operator:  # second client
             assert operator.get("/health").json()["moving"] is True
             stop = operator.post("/stop", headers={"X-Orah-Client": "cli"})
-            assert stop.json() == {"ok": True, "stop_id": 1, "already_latched": False}
+            assert stop.json() == {"ok": True, "stop_id": 1, "already_latched": False,
+                                 "latched_by": None}
         t.join(5)
         elapsed = time.monotonic() - t0
         assert not t.is_alive()
@@ -179,7 +180,8 @@ def test_stop_during_move_returns_stopped(tmp_path):
 
 def test_stop_latches_until_resume(daemon_client):
     c = daemon_client
-    assert c.post("/stop").json() == {"ok": True, "stop_id": 1, "already_latched": False}
+    assert c.post("/stop").json() == {"ok": True, "stop_id": 1, "already_latched": False,
+                                 "latched_by": None}
     s = c.get("/state").json()
     assert s["stop_latched"] is True and "resume" in s["stop_reason"]
     r = c.post("/move/joints", json={"joints": NEAR}).json()
@@ -675,3 +677,44 @@ def test_resume_with_current_stop_id_clears(daemon_client):
     assert c.post("/resume", json={"stop_id": own}).json() == {"ok": True, "resumed": True}
     s = c.get("/state").json()
     assert s["stop_latched"] is False and s["latched_by"] is None
+
+
+# ---- only the operator resumes (R31) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("client", ["code-session", "code", "agent", "mcp"])
+def test_agent_clients_cannot_resume_unconditionally(daemon_client, client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/resume", headers={"X-Orah-Client": client})
+    assert r.status_code == 403
+    assert "only the operator can resume: run `orah resume`" in r.json()["detail"]
+    assert c.get("/state").json()["stop_latched"] is True
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Orah-Client": "cli"}])
+def test_operator_resume_still_works(daemon_client, headers):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    assert c.post("/resume", headers=headers).json() == {"ok": True, "resumed": True}
+    assert c.get("/state").json()["stop_latched"] is False
+
+
+def test_agent_client_may_resume_its_own_stop(daemon_client):
+    c = daemon_client
+    h = {"X-Orah-Client": "code-session"}
+    own = c.post("/stop", headers=h).json()["stop_id"]
+    assert c.post("/resume", headers=h, json={"stop_id": own}).json()["resumed"] is True
+
+
+def test_stop_reports_latched_by(daemon_client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/stop", headers={"X-Orah-Client": "code-session"}).json()
+    assert r["already_latched"] is True and r["latched_by"] == "cli"
+
+
+def test_latch_reasons_do_not_invite_post_resume(daemon_client):
+    c = daemon_client
+    c.post("/stop")
+    assert "POST /resume" not in c.get("/state").json()["stop_reason"]

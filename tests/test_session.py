@@ -333,7 +333,7 @@ def test_secrets_are_dropped_from_kernel_env(make_session, monkeypatch, tmp_path
     path.write_text(yaml.safe_dump(cfg))
     monkeypatch.setenv("ORAH_CONFIG", str(path))
     names = ["WEIRDNAME", "FOO_API_KEY", "GH_TOKEN", "MY_SECRET", "DB_PASSWORD", "CUSTOM",
-             "HARMLESS"]
+             "AWS_ACCESS_KEY", "GCP_CREDENTIALS", "HARMLESS"]
     for n in names:
         monkeypatch.setenv(n, "x")
     s = make_session(drop_env={"CUSTOM"})
@@ -355,3 +355,23 @@ def test_library_refresh_failure_is_reported(data_dir, session):
 def test_timeout_reports_the_interrupted_line(session):
     r = session.run("n = 0\nwhile True:\n    n += 1", timeout_s=0.5)
     assert r.timed_out and "n += 1" in r.error
+
+
+# ---- round 2: only the operator resumes (R31) --------------------------------------------------
+
+
+def test_agent_code_cannot_clear_operator_stop(live_daemon, session):
+    url, app = live_daemon
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    r = session.run("robot.resume()")
+    assert r.error is not None and "only the operator can resume" in r.error
+    assert app.state.ctl.stop_latched
+    r = session.run("print(robot.move_joints(shoulder_pan=5.0).reason)")
+    assert "POST /resume" not in r.stdout and "orah resume" in r.stdout
+
+
+def test_kernel_death_names_the_existing_latch(live_daemon, session):
+    url, _ = live_daemon
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    r = session.run("import os; os._exit(1)", timeout_s=10)
+    assert "already stopped by cli" in r.error

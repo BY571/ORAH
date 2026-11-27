@@ -37,10 +37,14 @@ from orah.safety import RECOVERY_SPEED_SCALE, Envelope, SafetyViolation
 MAX_DELTA_M = 0.05  # per component of a move_delta step
 MIN_SPEED_SCALE = 0.05
 STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
-LATCHED = "stop is latched: run `orah resume` (or POST /resume) to move again"
+# Clients that run agent code: they may resume only their own stop (by stop_id), never a
+# latch someone else set (R31).
+AGENT_CLIENTS = frozenset({"code-session", "code", "agent", "mcp"})
+OPERATOR_ONLY_RESUME = "only the operator can resume: run `orah resume`"
+LATCHED = "stop is latched: run `orah resume` to move again"
 LATCHED_WATCHDOG = (
     "the motion watchdog tripped (no heartbeat while moving) and latched the stop: "
-    "run `orah resume` (or POST /resume) to move again"
+    "run `orah resume` to move again"
 )
 
 Status = Literal["done", "stopped", "rejected", "watchdog"]
@@ -150,20 +154,21 @@ class MotionController:
 
     # ---- stop, relax, heartbeat, state --------------------------------------------------
 
-    def _latch(self, by: str | None, reason: str = LATCHED) -> tuple[int, bool]:
+    def _latch(self, by: str | None, reason: str = LATCHED) -> tuple[int, bool, str | None]:
         """Set the latch and bump the epoch; caller holds `_state`."""
         already = self._halted
+        previous = self._latched_by if already else None
         self._halted = True
         self._latch_reason = reason
         self._latch_epoch += 1
         self._latched_by = by
-        return self._latch_epoch, already
+        return self._latch_epoch, already, previous
 
-    def stop(self, by: str | None = None) -> tuple[int, bool]:
+    def stop(self, by: str | None = None) -> tuple[int, bool, str | None]:
         """Latch the stop and halt the running move (it returns `stopped` and holds).
 
-        Returns `(stop_id, already_latched)`: the new latch epoch, and whether the latch was
-        set before this call. Waits up to STOP_WAIT_S for the move to halt; if a backend call
+        Returns `(stop_id, already_latched, previous_latched_by)`: the new latch epoch, whether
+        the latch was set before this call, and who had set it. Waits up to STOP_WAIT_S for the move to halt; if a backend call
         hangs it returns anyway, with the latch set. Idle, it only sets the latch; torque is
         not changed.
         """
@@ -379,5 +384,5 @@ _REASONS: dict[str, str] = {
     "stopped": "stop requested; the arm holds at the last commanded waypoint (torque on)",
     "watchdog": "no heartbeat while moving; the arm holds at the last commanded waypoint (torque on) "
     "and the "
-    "stop is latched: run `orah resume` (or POST /resume) to move again",
+    "stop is latched: run `orah resume` to move again",
 }
