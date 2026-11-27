@@ -29,6 +29,7 @@ SAFETY = (
     "Every move is safety-checked by the daemon (joint limits, table, workspace box, speed "
     "caps) and may be rejected; a rejection is returned as text with the reason, not as an error."
 )
+MAX_CELL_TIMEOUT_S = 600  # longest explicit run_python timeout_s
 SLOW = (
     "Moves are capped by joint speed and gripper tip speed, so low `speed` values and recovery "
     "moves near the table can take tens of seconds or minutes."
@@ -210,9 +211,8 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
         timeout = args.get("timeout_s")
         if timeout is not None:
             timeout = _num(args, "timeout_s")
-            cap = getattr(ctx.session, "timeout_s", None)
-            if timeout < 1 or (cap is not None and timeout > cap):
-                raise _Bad(f"timeout_s must be between 1 and {cap if cap else 'the session limit'}")
+            if not 1 <= timeout <= MAX_CELL_TIMEOUT_S:
+                raise _Bad(f"timeout_s must be between 1 and {MAX_CELL_TIMEOUT_S}")
         res = ctx.session.run(code, timeout)
         parts = [res.stdout] if res.stdout else []
         if res.error:
@@ -315,10 +315,11 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          "`np`, `cv2` and `show(img)` to return an RGB uint8 image to you. Saved skills import "
          "with `from orah_lib import name`. Output is truncated when very long; on timeout the "
          "arm is stopped and the code interrupted. Moves are safety-checked and may be rejected. "
-         "Code that moves the arm should pass a timeout_s long enough for its moves (slow moves "
-         "can take minutes); a timeout stops the arm."),
+         "timeout_s defaults to the session limit (default 60 s, max 600 s). Code that moves the "
+         "arm should pass a timeout_s long enough for its moves (slow moves can take minutes); "
+         "a timeout stops the arm."),
          _schema({"code": {"type": "string", "description": "Python source to execute."},
-                  "timeout_s": {"type": "number", "description": "Time limit in seconds."}},
+                  "timeout_s": {"type": "number", "description": "Time limit in seconds, 1 to 600; omit for the session default."}},
                  ["code"]), run_python),
         ("list_compute", ("List the extra compute machines configured for this robot. Dispatching "
          "jobs to them is not supported yet."),
