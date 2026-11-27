@@ -257,6 +257,7 @@ def cap(monkeypatch):
     FakeCap.set_exc = FakeCap.size_override = None
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
     monkeypatch.setattr(OpenCVCamera, "FRESH_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(OpenCVCamera, "FIRST_FRAME_TIMEOUT_S", 0.3)
     yield FakeCap
     for c in _OPENED:  # stop every reader thread a test left running
         c.close()
@@ -489,6 +490,49 @@ def test_open_sets_a_read_timeout_where_supported(cap):
     c.grab()
     if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
         assert cap.instances[0].props[cv2.CAP_PROP_READ_TIMEOUT_MSEC] == 1000
+
+
+class SlowStartCap(FakeCap):
+    """A webcam that delivers its first frame only START_S after open (after STREAMON)."""
+
+    START_S = 0.6
+
+    def __init__(self, device, api):
+        super().__init__(device, api)
+        self.t0 = time.monotonic()
+
+    def read(self):
+        if time.monotonic() - self.t0 < self.START_S:
+            time.sleep(0.01)
+            return False, None
+        return super().read()
+
+
+def test_grab_waits_4_s_for_the_first_frame_and_half_a_second_once_streaming():
+    assert (OpenCVCamera.FIRST_FRAME_TIMEOUT_S, OpenCVCamera.FRESH_TIMEOUT_S) == (4.0, 0.5)
+
+
+def test_first_grab_waits_for_a_slow_webcam(cap, monkeypatch):
+    monkeypatch.setattr(OpenCVCamera, "FIRST_FRAME_TIMEOUT_S", 1.5)  # fixture: fresh is 0.2 s
+    monkeypatch.setattr(cv2, "VideoCapture", SlowStartCap)
+    cap.plan = [[bgr_frame()]]
+    c = cam()
+    c.open()
+    assert c.grab().shape == (2, 3, 3)
+    assert len(cap.instances) == 1  # no reopen while the first frame was on its way
+
+
+def test_once_streaming_a_stall_reopens_after_the_short_wait(cap, monkeypatch):
+    monkeypatch.setattr(OpenCVCamera, "FIRST_FRAME_TIMEOUT_S", 1.5)
+    cap.plan = [[bgr_frame(), None], [bgr_frame()]]  # streams once, then the device fails
+    c = cam()
+    c.open()
+    c.grab()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    c.grab()  # the stalled first capture gives nothing fresh: reopen after ~0.2 s, not 1.5 s
+    assert len(cap.instances) == 2
+    assert time.monotonic() - t0 < 1.0
 
 
 def test_grab_before_open_tries_open_once(cap):

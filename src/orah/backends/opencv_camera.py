@@ -22,11 +22,13 @@ class OpenCVCamera:
     A V4L2 capture queues several frames; read() then returns the oldest, so a grab after an
     idle period would show the scene from seconds ago. The driver queue is set to one frame and
     a reader thread drains it continuously, keeping the newest frame and when it arrived.
-    grab() returns the first frame that arrived after the call (waiting up to
-    FRESH_TIMEOUT_S), reopens the device once if none comes, then raises CameraError.
+    grab() returns the first frame that arrived after the call, waiting up to FRESH_TIMEOUT_S
+    once the camera streams (FIRST_FRAME_TIMEOUT_S while no frame has arrived since open),
+    reopens the device once if none comes, then raises CameraError.
     """
 
     FRESH_TIMEOUT_S = 0.5
+    FIRST_FRAME_TIMEOUT_S = 4.0  # slow webcams take seconds after STREAMON
     JOIN_S = 2.0
     READ_TIMEOUT_MS = 1000  # a stalled device returns from read() instead of hanging
 
@@ -106,8 +108,10 @@ class OpenCVCamera:
             thread.join(self.JOIN_S)
 
     def _wait_fresh(self, since: float) -> np.ndarray | None:
-        deadline = time.monotonic() + self.FRESH_TIMEOUT_S
         with self._fresh:
+            # nothing since open: a slow webcam may still be starting its stream
+            wait = self.FIRST_FRAME_TIMEOUT_S if self._latest is None else self.FRESH_TIMEOUT_S
+            deadline = time.monotonic() + wait
             while self._latest is None or self._latest[0] <= since:
                 left = deadline - time.monotonic()
                 if left <= 0 or self._cap is None:
@@ -130,8 +134,8 @@ class OpenCVCamera:
             frame = self._wait_fresh(requested)
             if frame is None:
                 raise CameraError(
-                    f"camera {self.name!r}: no fresh frame from {self.cfg.device} within "
-                    f"{self.FRESH_TIMEOUT_S} s"
+                    f"camera {self.name!r}: no frame from {self.cfg.device} within "
+                    f"{self.FIRST_FRAME_TIMEOUT_S} s of reopening it"
                 )
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         if self.cfg.rotation:
