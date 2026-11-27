@@ -40,15 +40,25 @@ class FakeArm:
     def disconnect(self) -> None:
         self.connected = False
 
+    def _require_connected(self) -> None:
+        if not self.connected:
+            raise ConnectionError("fake arm: not connected")
+
     def read_joints(self) -> dict[str, float]:
+        self._require_connected()
         return dict(self._state)
 
     def write_joints(self, target: dict[str, float]) -> None:
+        self._require_connected()
+        unknown = set(target) - set(self._state)
+        if unknown:
+            raise ValueError(f"unknown joints: {sorted(unknown)}")
         target = {k: float(v) for k, v in target.items()}
         self.history.append(dict(target))
         self._state.update(target)
 
     def set_torque(self, enabled: bool) -> None:
+        self._require_connected()
         self.torque = enabled
 
     def joint_limits(self) -> dict[str, tuple[float, float]]:
@@ -56,7 +66,9 @@ class FakeArm:
 
 
 class FakeCamera:
-    def __init__(self, name: str, shape=(480, 640, 3), fail_after: int | None = None):
+    def __init__(self, name: str, shape=(480, 640, 3), fail_after: int | None = None,
+                 fail_open: bool = False):
+        self.fail_open = fail_open
         self.name = name
         self.shape = tuple(shape)
         self.fail_after = fail_after
@@ -64,12 +76,16 @@ class FakeCamera:
         self.is_open = False
 
     def open(self) -> None:
+        if self.fail_open:
+            raise CameraError(f"camera {self.name!r}: could not open (fake failure)")
         self.is_open = True
 
     def close(self) -> None:
         self.is_open = False
 
     def grab(self) -> np.ndarray:
+        if not self.is_open:
+            raise CameraError(f"camera {self.name!r}: not open")
         if self.fail_after is not None and self.frame >= self.fail_after:
             raise CameraError(f"camera {self.name!r}: no frame (fake failure after {self.fail_after})")
         h, w, _ = self.shape
