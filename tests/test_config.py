@@ -90,3 +90,34 @@ def test_non_utf8_config_is_a_config_error(tmp_path):
     p.write_bytes(b"agents: \xff\xfe\x00 broken")
     with pytest.raises(ConfigError, match="config.yaml"):
         load_config(p)
+
+
+def test_hardware_tests_see_the_callers_config_data_and_daemon(tmp_path):
+    # the autouse isolation must not hide the operator's real config from @pytest.mark.hardware
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    shutil.copy(Path(__file__).with_name("conftest.py"), tmp_path / "conftest.py")
+    (tmp_path / "test_dummy.py").write_text(
+        "import os\n"
+        "import pytest\n\n"
+        "@pytest.mark.hardware\n"
+        "def test_hw():\n"
+        "    assert os.environ['ORAH_CONFIG'] == '/caller/config.yaml'\n"
+        "    assert os.environ['ORAH_DATA_DIR'] == '/caller/data'\n"
+        "    assert os.environ['ORAH_URL'] == 'http://127.0.0.1:9'\n\n"
+        "def test_plain():\n"
+        "    assert os.environ['ORAH_CONFIG'] != '/caller/config.yaml'\n"
+    )
+    env = {**os.environ, "ORAH_CONFIG": "/caller/config.yaml", "ORAH_DATA_DIR": "/caller/data",
+           "ORAH_URL": "http://127.0.0.1:9",
+           "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir",
+         str(tmp_path), "-o", "markers=hardware: real", str(tmp_path)],
+        check=False, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2 passed" in r.stdout

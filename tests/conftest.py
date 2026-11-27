@@ -5,10 +5,13 @@ from orah.config import OrahConfig
 
 
 @pytest.fixture(autouse=True)
-def _isolated(tmp_path_factory, monkeypatch):
+def _isolated(request, tmp_path_factory, monkeypatch):
     """No test reads the user's config, writes the user's data dir or reaches a real orahd:
     ORAH_CONFIG names a missing file, ORAH_DATA_DIR a temp dir, ORAH_URL a closed port.
-    Tests that need their own set them again with monkeypatch."""
+    Tests that need their own set them again with monkeypatch. Tests marked `hardware` keep
+    the caller's environment: they run against the operator's real config and arm."""
+    if request.node.get_closest_marker("hardware") is not None:
+        return
     base = tmp_path_factory.mktemp("orah-isolated")
     monkeypatch.setenv("ORAH_CONFIG", str(base / "missing-config.yaml"))
     monkeypatch.setenv("ORAH_DATA_DIR", str(base / "data"))
