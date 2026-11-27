@@ -1,5 +1,7 @@
 """Backend factories. Real backends are imported lazily."""
 
+import os
+
 from orah.backends.base import ArmBackend, CameraBackend, CameraError
 from orah.config import CameraCfg, RobotCfg
 
@@ -10,7 +12,8 @@ def make_arm(cfg: RobotCfg) -> ArmBackend:
     if cfg.backend == "fake":
         from orah.backends.fake import FakeArm
 
-        return FakeArm(initial=cfg.home)
+        # test hook: ORAH_FAKE_FAIL_CONNECT=1 makes connect() fail like a busy serial port
+        return FakeArm(initial=cfg.home, fail_connect=os.environ.get("ORAH_FAKE_FAIL_CONNECT") == "1")
     from orah.backends.lerobot_arm import LeRobotArm
 
     return LeRobotArm(cfg)
