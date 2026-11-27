@@ -102,3 +102,148 @@ def mcp(config: Path | None = ConfigOpt) -> None:
         run_stdio(build_server(ctx))
     finally:
         cleanup()
+
+
+def _daemon_url(config: Path | None) -> str | None:
+    """orahd URL from --config, or None to let the SDK resolve it (ORAH_URL, user config)."""
+    if config is None:
+        return None
+    from orah.config import ConfigError, load_config
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    host = cfg.daemon.host if cfg.daemon.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    return f"http://{host}:{cfg.daemon.port}"
+
+
+def _operator(action: str, config: Path | None) -> None:
+    from orah.sdk import OrahError, Robot
+
+    with Robot(_daemon_url(config), client="cli") as robot:
+        try:
+            getattr(robot, action)()
+        except OrahError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(1) from None
+
+
+@app.command()
+def stop(config: Path | None = ConfigOpt) -> None:
+    """Halt the arm now; it holds with torque on until `orah resume`."""
+    _operator("stop", config)
+    typer.echo("stopped: the arm holds; run `orah resume` to allow moves again")
+
+
+@app.command()
+def resume(config: Path | None = ConfigOpt) -> None:
+    """Clear a stop (operator only) so moves are accepted again."""
+    _operator("resume", config)
+    typer.echo("resumed")
+
+
+@app.command()
+def relax(config: Path | None = ConfigOpt) -> None:
+    """Disable torque: the arm goes limp. Support it by hand first."""
+    _operator("relax", config)
+    typer.echo("relaxed: torque off")
+
+
+def _print_event(ev) -> None:
+    d = ev.data
+    if ev.kind == "phase":
+        line = f"\n== {d['phase']} =="
+        if d["phase"] == "done":
+            line += f" solved: {d.get('solved')}, {d.get('note', '')}"
+        typer.echo(line)
+    elif ev.kind == "assistant_text":
+        typer.echo(d["text"])
+    elif ev.kind == "tool_call":
+        args = d.get("args") or {}
+        code = args.get("code") if isinstance(args, dict) else None
+        typer.echo(f"> {d['name']}" + (f"\n{code}" if code else f" {args}" if args else ""))
+    elif ev.kind == "tool_result":
+        text = d.get("text", "")
+        typer.echo("  " + (text if len(text) < 600 else text[:600] + " ...").replace("\n", "\n  "))
+    elif ev.kind == "timer":
+        typer.echo(f"[explore {d['explore_s']:.1f} s, inference {d['inference_s']:.1f} s]")
+    elif ev.kind == "verdict":
+        v = d.get("verdict", {})
+        typer.echo(f"verdict, attempt {d.get('attempt')}: solved {v.get('solved')} "
+                   f"({v.get('note') or v.get('reasons') or ''})")
+    elif ev.kind == "error":
+        typer.echo(f"! {d.get('message')}")
+
+
+@app.command()
+def run(
+    task: str = typer.Argument(..., help="Task text, or a preset name such as `baseline`."),
+    agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
+    judge: str = typer.Option("human", "--judge", help="human, critic or both."),
+    critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
+    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per explore segment or attempt."),
+    config: Path | None = ConfigOpt,
+) -> None:
+    """Run a task: explore, then operator-accepted inference attempts, each judged and timed."""
+    from orah import paths
+    from orah.agent.engine import RunEngine, RunRefused, TerminalGate, drop_env_for
+    from orah.agent.tasks import resolve_task
+    from orah.config import ConfigError, load_config
+    from orah.library import Library
+    from orah.models import ModelError, make_model
+    from orah.sdk import Cameras, OrahError, Robot
+    from orah.session import CodeSession
+    from orah.tools import ToolContext, build_tools
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    if judge not in ("human", "critic", "both"):
+        typer.echo("--judge must be human, critic or both")
+        raise typer.Exit(2)
+    agent = agent or cfg.default_agent
+    for name in filter(None, (agent, critic_agent)):
+        if name not in cfg.agents:
+            typer.echo(f"unknown agent {name!r}; configured: {', '.join(cfg.agents)}")
+            raise typer.Exit(2)
+    try:
+        task_text = resolve_task(task)
+        model = make_model(cfg.agents[agent])
+        critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
+    except (ValueError, ModelError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+    host = cfg.daemon.host if cfg.daemon.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    url = f"http://{host}:{cfg.daemon.port}"
+    robot, cams = Robot(url, client="agent"), Cameras(url, client="agent")
+    library = Library(paths.library_dir())
+    session = CodeSession(url, None, drop_env=drop_env_for(cfg))
+    try:
+        session.start()
+
+        def tools_factory(run_id: str):
+            return build_tools(ToolContext(robot, cams, session, library, cfg, run_id))
+
+        engine = RunEngine(cfg, model, critic, tools_factory, session, robot, cams, library,
+                           TerminalGate(), judge, _print_event, max_steps, agent_name=agent)
+        typer.echo(f"task: {task_text}")
+        result = engine.run(task_text)
+    except KeyboardInterrupt:
+        typer.echo("\ninterrupted: arm stopped, run ended")
+        raise typer.Exit(130) from None
+    except (RunRefused, OrahError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+    finally:
+        session.shutdown()
+        robot.close()
+        cams.close()
+    attempts = ", ".join(f"{a.inference_s:.1f} s {'solved' if a.verdict.get('solved') else 'not solved'}"
+                         for a in result.attempts) or "none"
+    first = "-" if result.first_request_s is None else f"{result.first_request_s:.1f} s"
+    typer.echo(f"\nrun {result.run_id}: solved {result.solved}; explore {result.explore_s:.1f} s, "
+               f"first request {first}; attempts: {attempts}\nfolder: {result.folder}")

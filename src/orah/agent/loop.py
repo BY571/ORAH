@@ -1,0 +1,236 @@
+"""AgentLoop: model turns and tool calls until a stop tool, a halt or the step limit.
+
+Every message is appended to a JSONL transcript (images stored as frame files next to it).
+Only the newest `max_images_in_context` images are sent to the model; older ones become a
+text note with their path, so long runs do not overflow the context.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from orah.models import ImagePart, Message
+from orah.tools import Tool, ToolResult
+
+__all__ = ["AgentLoop", "LoopOutcome", "encode_frame"]
+
+MAX_SIDE = 640
+NO_TOOL_NUDGE = "No tool call in your last message. To continue, call a tool."
+HALTED_MOVE = re.compile(r"^move (stopped|watchdog)\b")
+
+
+@dataclass
+class LoopOutcome:
+    """kind: "tool" (a stop tool was called: returned, not executed), "max_steps",
+    "interrupted" (should_stop) or "halted" (the arm was stopped; args = {"reason": ...})."""
+
+    kind: str
+    tool_name: str | None = None
+    args: dict | None = None
+    steps: int = 0
+    call_id: str | None = None
+
+
+@dataclass
+class _Frame(ImagePart):
+    path: str = ""  # relative to the transcript's folder
+
+
+def encode_frame(rgb: np.ndarray, max_side: int = MAX_SIDE) -> bytes:
+    """RGB uint8 -> PNG bytes, downscaled so the long side is at most `max_side`."""
+    arr = np.ascontiguousarray(rgb)
+    if arr.ndim == 2:
+        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
+    scale = max_side / max(arr.shape[:2])
+    if scale < 1:
+        size = (max(1, round(arr.shape[1] * scale)), max(1, round(arr.shape[0] * scale)))
+        arr = cv2.resize(arr, size, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(arr, cv2.COLOR_RGB2BGR))
+    if not ok:
+        raise ValueError("could not encode an image")
+    return buf.tobytes()
+
+
+def _short(v: Any, key: str = "") -> Any:
+    limit = 2000 if key == "code" else 300
+    if isinstance(v, str):
+        return v if len(v) <= limit else v[:limit] + f"... ({len(v)} chars)"
+    if isinstance(v, dict):
+        return {k: _short(x, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_short(x) for x in v[:20]]
+    return v
+
+
+def _halt_reason(name: str, res: ToolResult) -> str | None:
+    if name == "stop":
+        return "the agent called the stop tool"
+    if HALTED_MOVE.match(res.text):
+        return res.text.split("\n", 1)[0]
+    return None
+
+
+class AgentLoop:
+    def __init__(
+        self,
+        model: Any,
+        tools: list[Tool],
+        transcript_path: Path,
+        max_steps: int = 40,
+        max_images_in_context: int = 6,
+        on_event: Callable[[str, dict], None] | None = None,
+        *,
+        system: str | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        halt_check: Callable[[str, ToolResult], str | None] | None = None,
+    ):
+        self.model = model
+        self.tools = list(tools)
+        self.by_name = {t.name: t for t in self.tools}
+        self.transcript_path = Path(transcript_path)
+        self.folder = self.transcript_path.parent
+        self.frames_dir = self.folder / "agent_frames"
+        self.max_steps = max_steps
+        self.max_images = max_images_in_context
+        self.on_event = on_event
+        self.should_stop = should_stop
+        self.halt_check = halt_check
+        self.messages: list[Message] = []
+        self.step = 0  # model turns so far, across step_until calls (labels frames)
+        self._pending: tuple[str, list[str]] | None = None  # (call id, skipped call ids)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        if system:
+            self._add(Message(role="system", text=system))
+
+    # ---- public --------------------------------------------------------------------------
+
+    def add_user_message(self, text: str) -> None:
+        self._flush_pending()
+        self._add(Message(role="user", text=text))
+
+    def answer(self, outcome: LoopOutcome, text: str) -> None:
+        """Give the result for the stop tool `outcome` returned (sent with the next turn)."""
+        if self._pending and self._pending[0] == outcome.call_id:
+            self._flush_pending(text)
+
+    def step_until(self, stop_tools: set[str]) -> LoopOutcome:
+        self._flush_pending()
+        steps = 0
+        while True:
+            if self.should_stop and self.should_stop():
+                return LoopOutcome("interrupted", steps=steps)
+            if steps >= self.max_steps:
+                return LoopOutcome("max_steps", steps=steps)
+            msg = self.model.complete(self._context(), self.tools)
+            steps += 1
+            self.step += 1
+            msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls))
+            self._add(msg)
+            if msg.text:
+                self._emit("assistant_text", {"text": msg.text})
+            if not msg.tool_calls:
+                self._add(Message(role="user", text=NO_TOOL_NUDGE))
+                continue
+            for i, call in enumerate(msg.tool_calls):
+                rest = [c.id for c in msg.tool_calls[i + 1:]]
+                if call.name in stop_tools:
+                    self._emit("tool_call", {"name": call.name, "args": _short(call.args)})
+                    self._pending = (call.id, rest)
+                    return LoopOutcome("tool", call.name, call.args, steps, call.id)
+                res = self._execute(call)
+                reason = _halt_reason(call.name, res)
+                if reason is None and self.halt_check is not None:
+                    reason = self.halt_check(call.name, res)
+                if reason:
+                    self._skip(rest, f"the arm was stopped ({reason})")
+                    return LoopOutcome("halted", call.name, {"reason": reason}, steps, call.id)
+
+    # ---- internals -----------------------------------------------------------------------
+
+    def _execute(self, call) -> ToolResult:
+        self._emit("tool_call", {"name": call.name, "args": _short(call.args)})
+        tool = self.by_name.get(call.name)
+        if tool is None:
+            res = ToolResult(f"error: unknown tool {call.name!r}; available: "
+                             f"{', '.join(self.by_name) or 'none'}")
+        else:
+            try:  # the model's arguments go to the tool untouched (the registry validates)
+                res = tool.handler(call.args)
+            except Exception as exc:  # noqa: BLE001 - a broken tool must not end the loop
+                res = ToolResult(f"error: {exc}")
+        frames = []
+        for n, (label, rgb) in enumerate(res.images, 1):
+            try:
+                frames.append(self._save_frame(f"{label} @ step {self.step}", rgb, n))
+            except Exception as exc:  # noqa: BLE001
+                res = ToolResult(res.text + f"\nimage {label!r} could not be encoded: {exc}")
+        self._add(Message(role="tool", text=res.text, images=frames, tool_call_id=call.id))
+        self._emit("tool_result", {"name": call.name, "text": _short(res.text),
+                                   "images": [f.path for f in frames]})
+        return res
+
+    def _save_frame(self, label: str, rgb: np.ndarray, n: int) -> _Frame:
+        png = encode_frame(rgb)
+        self.frames_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", label.split(" @ ")[0])[:40]
+        name = f"{self.transcript_path.stem}_{self.step:04d}_{n}_{safe}.png"
+        (self.frames_dir / name).write_bytes(png)
+        return _Frame(label, png, f"{self.frames_dir.name}/{name}")
+
+    def _skip(self, call_ids: list[str], why: str) -> None:
+        for cid in call_ids:
+            self._add(Message(role="tool", text=f"not executed: {why}", tool_call_id=cid))
+
+    def _flush_pending(self, text: str = "(no result)") -> None:
+        if self._pending is None:
+            return
+        call_id, rest = self._pending
+        self._pending = None
+        self._add(Message(role="tool", text=text, tool_call_id=call_id))
+        self._skip(rest, "an earlier call in the same turn ended it")
+
+    def _context(self) -> list[Message]:
+        keep = self.max_images
+        out: list[Message] = []
+        for m in reversed(self.messages):
+            if not m.images:
+                out.append(m)
+                continue
+            kept, notes = [], []
+            for img in reversed(m.images):
+                if keep > 0:
+                    kept.append(img)
+                    keep -= 1
+                else:
+                    notes.append(f"[image {img.label} omitted, see {getattr(img, 'path', '')}]")
+            if notes:
+                text = "\n".join([m.text, *reversed(notes)]) if m.text else "\n".join(reversed(notes))
+                m = dataclasses.replace(m, text=text, images=list(reversed(kept)))
+            out.append(m)
+        out.reverse()
+        return out
+
+    def _add(self, m: Message) -> None:
+        self.messages.append(m)
+        row = {
+            "t": time.time(), "role": m.role, "text": m.text,
+            "tool_calls": [{"id": c.id, "name": c.name, "args": c.args} for c in m.tool_calls],
+            "tool_call_id": m.tool_call_id,
+            "images": [{"label": i.label, "path": getattr(i, "path", "")} for i in m.images],
+        }
+        with self.transcript_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, default=str) + "\n")
+
+    def _emit(self, kind: str, data: dict) -> None:
+        if self.on_event:
+            self.on_event(kind, data)
