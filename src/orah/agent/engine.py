@@ -31,13 +31,23 @@ from orah.config import OrahConfig
 from orah.tools import Tool, ToolResult
 
 __all__ = [
-    "PHASES", "REQUEST_INFERENCE", "Attempt", "Event", "Gate", "RunEngine", "RunRefused",
-    "RunResult", "TerminalGate", "drop_env_for",
+    "PHASES",
+    "REQUEST_INFERENCE",
+    "STEP_LIMIT_REASON",
+    "Attempt",
+    "Event",
+    "Gate",
+    "RunEngine",
+    "RunRefused",
+    "RunResult",
+    "TerminalGate",
+    "drop_env_for",
 ]
 
 PHASES = ("explore", "awaiting_acceptance", "inference", "judging", "paused", "done")
 JUDGE_MODES = ("human", "critic", "both")
 ENDED_BY_OPERATOR = "ended by the operator"
+STEP_LIMIT_REASON = "explore step limit reached"
 
 REQUEST_INFERENCE = Tool(
     "request_inference",
@@ -89,7 +99,8 @@ class Gate(Protocol):
         """Human verdict for attempt number `attempt` (1-based): {"solved", "note", ...}."""
 
     def wait_operator(self, reason: str) -> str:
-        """The arm was stopped: return "continue" once resumed, or "end"."""
+        """The run is paused (arm stopped, or `reason == STEP_LIMIT_REASON` when explore used
+        its steps): return "continue" (resumed / more steps) or "end"."""
 
 
 class TerminalGate:
@@ -131,8 +142,12 @@ class TerminalGate:
             return {"solved": None, "note": "no answer (input closed)", "judge": "human"}
 
     def wait_operator(self, reason: str) -> str:
-        ans = self._ask(f"arm stopped: {reason}. Run `orah resume` in another terminal, then "
-                        "press Enter to continue or type 'end' ")
+        if reason == STEP_LIMIT_REASON:
+            prompt = f"{reason}: press Enter to continue exploring or type 'end' "
+        else:
+            prompt = (f"arm stopped: {reason}. Run `orah resume` in another terminal, then "
+                      "press Enter to continue or type 'end' ")
+        ans = self._ask(prompt)
         return "end" if ans is None or ans.strip().lower() == "end" else "continue"
 
 
@@ -424,8 +439,7 @@ class RunEngine:
             if out.kind == "interrupted":
                 raise _Ended(False, ENDED_BY_OPERATOR)
             if out.kind == "max_steps" and phase == "explore":
-                self._set_phase("paused")
-                self._wait_operator("explore step limit reached")
+                self._wait_operator(STEP_LIMIT_REASON)
                 loop.add_user_message(f"You used {steps} steps; the operator granted {steps} "
                                       "more steps. Request inference when you are ready.")
                 self._set_phase(phase)
@@ -434,7 +448,6 @@ class RunEngine:
                 return out
             reason = (out.args or {}).get("reason", "stopped")
             self._emit("error", {"message": f"arm stopped: {reason}", "paused": True})
-            self._set_phase("paused")
             self._wait_operator(reason)
             loop.add_user_message(f"The operator resumed the arm after the stop ({reason}). "
                                   "You can move again.")
@@ -442,6 +455,7 @@ class RunEngine:
 
     def _wait_operator(self, reason: str) -> None:
         while True:
+            self._set_phase("paused", {"reason": reason})  # one paused event per wait
             answer = self.gate.wait_operator(reason)
             if answer != "continue":
                 if answer != "end":
@@ -541,10 +555,10 @@ class RunEngine:
 
         def handler(args: dict) -> ToolResult:
             res = inner(args)
-            # credit only cells that ran without error (invalid arguments, exceptions and
-            # timeouts all produce "error:" text)
-            ran = not res.text.startswith("error:") and "\nerror:\n" not in res.text \
-                and "timed out" not in res.text
+            # R38: every cell the kernel executed counts, also one that raised or timed out
+            # (a failed use); only calls the registry refused before running ("error: ...",
+            # with a space; cell errors are "error:\n") are not uses
+            ran = not res.text.startswith("error: ")
             if ran and self._cells is not None and isinstance(args, dict) and isinstance(
                     args.get("code"), str):
                 self._cells.append(args["code"])

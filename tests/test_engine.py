@@ -552,17 +552,72 @@ def test_inference_uses_max_steps_explore_uses_explore_steps(env):
     assert "step limit (2)" in res.attempts[0].verdict["attempt_end"]
 
 
-def test_only_cells_that_ran_are_credited(env):
+def test_executed_cells_are_credited_even_when_they_fail(env):
+    """R38: a cell the kernel ran counts as a use, also when it raised (a failed use)."""
     env.lib.save_skill("drop_it", "def drop_it():\n    pass\n", "drop", [], None)
     eng, _model, _gate = env.build(
         [say("", ("request_inference", {"plan": "p"})),
          say("", ("run_python", {"code": "from orah_lib import drop_it\nboom"})),
          say("", ("run_python", {"code": "import orah_lib as L\nL.pick_place()"})),
+         say("", ("finish", {"summary": "x"})),
+         say("", ("finish", {"summary": "give up"}))],  # back in explore
+        {"accept": [("accept", None)], "verdicts": [FAILED]})
+    eng.run(TASK)
+    assert env.lib.read("drop_it").uses == [{"run_id": "run-1", "solved": False}]
+    assert env.lib.read("pick_place").uses == [{"run_id": "run-1", "solved": False}]
+
+
+def test_registry_refused_cell_is_not_credited(env):
+    eng, _model, _gate = env.build(
+        [say("", ("request_inference", {"plan": "p"})),
+         say("", ("run_python", {"code": "from orah_lib import pick_place", "timeout_s": 0})),
          say("", ("finish", {"summary": "x"}))],
         {"accept": [("accept", None)], "verdicts": [SOLVED]})
     eng.run(TASK)
-    assert env.lib.read("drop_it").uses == []
-    assert env.lib.read("pick_place").uses == [{"run_id": "run-1", "solved": True}]
+    assert env.session.codes == []  # refused before reaching the kernel
+    assert env.lib.read("pick_place").uses == []
+
+
+def test_every_operator_wait_emits_paused_with_reason(env):
+    class StubbornGate(Gate):
+        def wait_operator(self, reason):
+            self.reasons.append(reason)
+            if len(self.reasons) == 2:
+                self.robot.latched = False
+            return "continue"
+
+    eng, _model, _gate = env.build([say("", ("stop", {})),
+                                    say("", ("request_inference", {"plan": "p"}))],
+                                   {"accept": [("end", None)]})
+    eng.gate = StubbornGate(env.clock, accept=[("end", None)], robot=env.robot)
+    eng.run(TASK)
+    paused = [e.data for e in env.events if e.kind == "phase" and e.data["phase"] == "paused"]
+    assert [p["reason"] for p in paused] == eng.gate.reasons
+    assert len(paused) == 2
+
+
+def test_step_limit_pause_carries_reason(env):
+    eng, _model, _gate = env.build([say("", ("observe", {}))] * 2, {"operator": ["end"]},
+                                   explore_steps=2)
+    eng.run(TASK)
+    paused = [e.data for e in env.events if e.kind == "phase" and e.data["phase"] == "paused"]
+    assert paused == [{"phase": "paused", "reason": "explore step limit reached"}]
+
+
+def test_terminal_gate_words_prompt_by_reason():
+    prompts = []
+
+    def ask(p):
+        prompts.append(p)
+        return ""
+
+    gate = engine_mod.TerminalGate(input_fn=ask, print_fn=lambda *_: None)
+    assert gate.wait_operator("explore step limit reached") == "continue"
+    assert gate.wait_operator("move watchdog: no heartbeat") == "continue"
+    assert prompts[0].startswith("explore step limit reached: press Enter to continue exploring "
+                                 "or type 'end'")
+    assert "orah resume" not in prompts[0]
+    assert prompts[1].startswith("arm stopped: move watchdog: no heartbeat. Run `orah resume`")
 
 
 def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
