@@ -12,7 +12,8 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
   move has returned.
 - `stop()` latches: until `resume()`, every move returns `stopped` without planning or
   writing. A stop can therefore not be lost in the window where a move is starting.
-- The watchdog only runs while moving; the heartbeat clock restarts when a move starts.
+- The watchdog only runs while moving; the heartbeat clock restarts when a move starts. A
+  watchdog trip holds and latches the stop like `stop()` does.
 - From a start outside the envelope only recovery paths are allowed (see
   `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
 - Torque is enabled when the controller is created; only `relax()` disables it.
@@ -34,6 +35,10 @@ MAX_DELTA_M = 0.05  # per component of a move_delta step
 MIN_SPEED_SCALE = 0.05
 STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
 LATCHED = "stop is latched: run `orah resume` (or POST /resume) to move again"
+LATCHED_WATCHDOG = (
+    "the motion watchdog tripped (no heartbeat while moving) and latched the stop: "
+    "run `orah resume` (or POST /resume) to move again"
+)
 
 Status = Literal["done", "stopped", "rejected", "watchdog"]
 
@@ -88,6 +93,7 @@ class MotionController:
         self._idle.set()
         self._moving = False
         self._halted = False  # stop latch, cleared only by resume()
+        self._latch_reason = LATCHED
         self._relaxing = False
         self._last_beat = time.monotonic()
         with self._io:  # connect leaves torque on (R16); make it explicit and known
@@ -147,6 +153,7 @@ class MotionController:
         """
         with self._state:
             self._halted = True
+            self._latch_reason = LATCHED
             if self._moving:
                 self._stop.set()
         self._idle.wait(STOP_WAIT_S)
@@ -165,6 +172,7 @@ class MotionController:
         """
         with self._state:
             self._halted = True
+            self._latch_reason = LATCHED
             self._relaxing = True
         try:
             self.stop()
@@ -231,15 +239,15 @@ class MotionController:
         try:
             with self._state:
                 if self._halted:  # latched: nothing is planned or written
-                    latched = True
+                    latched = self._latch_reason
                 else:
-                    latched = False
+                    latched = None
                     self._stop.clear()  # any later stop() sets _stop, since _moving is True
                     self._moving = True
                     self._idle.clear()
                     self._last_beat = time.monotonic()  # the watchdog counts from here
-            if latched:
-                return MoveResult("stopped", LATCHED, self._read())
+            if latched is not None:
+                return MoveResult("stopped", latched, self._read())
             current = self._read()
             try:
                 if not (math.isfinite(speed_scale) and speed_scale >= MIN_SPEED_SCALE):
@@ -258,6 +266,10 @@ class MotionController:
             except (_Reject, SafetyViolation) as exc:
                 return MoveResult("rejected", str(exc), current)
             status = self._run(waypoints)
+            if status == "watchdog":  # a lost client must not get its arm moved again
+                with self._state:
+                    self._halted = True
+                    self._latch_reason = LATCHED_WATCHDOG
             return MoveResult(status, _REASONS[status], self._read())
         finally:
             with self._state:
@@ -314,5 +326,6 @@ class MotionController:
 _REASONS: dict[str, str] = {
     "done": "",
     "stopped": "stop requested; the arm holds where it stopped (torque on)",
-    "watchdog": "no heartbeat while moving; the arm holds where it stopped (torque on)",
+    "watchdog": "no heartbeat while moving; the arm holds where it stopped (torque on) and the "
+    "stop is latched: run `orah resume` (or POST /resume) to move again",
 }

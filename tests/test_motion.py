@@ -526,3 +526,16 @@ def test_relax_waits_for_a_slow_move_then_torque_off(kin, monkeypatch):
     assert arm.torque_calls[-1] is False
     assert len(arm.history) == after["n"]  # nothing written after relax returned
     _assert_frozen(arm)
+
+
+def test_watchdog_trip_latches_until_resume(kin):
+    arm, ctl = _make(kin, timeout=0.1)
+    assert ctl.move_joints(FAR).status == "watchdog"
+    n = len(arm.history)
+    res = ctl.move_joints({"shoulder_pan": 1.0})
+    assert res.status == "stopped"
+    assert "watchdog" in res.reason and "orah resume" in res.reason
+    assert len(arm.history) == n
+    ctl.resume()
+    ctl.heartbeat()
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"
