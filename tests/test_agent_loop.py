@@ -162,6 +162,50 @@ def test_halted_move_returns_halted(tmp_path):
     assert loop.messages[-1].role == "tool" and "not executed" in loop.messages[-1].text
 
 
+MOVE_ERROR = ToolResult("move error: arm backend error during the move: OSError: io")
+
+
+def _move_tools(calls, results):
+    seq = iter(results)
+    return [make_tool("move_to", calls, lambda _a: next(seq)), make_tool("robot_state", calls),
+            make_tool("observe", calls)]
+
+
+def test_two_consecutive_move_errors_halt_for_the_operator(tmp_path):
+    calls = []
+    # robot_state in between (as the error text advises) does not reset the count
+    model = ScriptedModel([say("", ("move_to", {})), say("", ("robot_state", {})),
+                           say("", ("move_to", {}), ("observe", {}))])
+    loop = AgentLoop(model, _move_tools(calls, [MOVE_ERROR, MOVE_ERROR]), tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "halted"
+    assert "2 moves in a row" in out.args["reason"]
+    assert calls == [("move_to", {}), ("robot_state", {}), ("move_to", {})]
+
+
+def test_a_single_move_error_does_not_halt(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("move_to", {})), say("", ("move_to", {})),
+                           say("", ("move_to", {})), say("", ("finish", {}))])
+    results = [MOVE_ERROR, ToolResult("move done"), MOVE_ERROR]
+    loop = AgentLoop(model, _move_tools(calls, results), tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    assert loop.step_until({"finish"}).kind == "tool"
+    assert len(calls) == 3
+
+
+def test_move_error_count_restarts_after_a_halt(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("move_to", {})), say("", ("move_to", {})),
+                           say("", ("move_to", {})), say("", ("finish", {}))])
+    loop = AgentLoop(model, _move_tools(calls, [MOVE_ERROR] * 3), tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    assert loop.step_until({"finish"}).kind == "halted"
+    loop.add_user_message("resumed")
+    assert loop.step_until({"finish"}).kind == "tool"  # one error after the operator's resume
+
+
 def test_loop_events(tmp_path):
     events = []
     calls = []

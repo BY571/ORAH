@@ -239,6 +239,24 @@ def test_backend_error_mid_move_is_a_move_result_not_500(daemon_factory):
     assert r.json()["status"] == "error" and "serial write failed" in r.json()["reason"]
 
 
+def test_backend_read_failure_before_a_move_is_a_move_result_not_500(daemon_factory):
+    class DropsReads(FakeArm):
+        fail = False
+
+        def read_joints(self):
+            if DropsReads.fail:
+                raise OSError("serial read failed")
+            return super().read_joints()
+
+    arm = DropsReads(initial=DAEMON_HOME)
+    arm.connect()
+    c = daemon_factory(arm=arm)
+    DropsReads.fail = True
+    r = c.post("/move/joints", json={"joints": {"shoulder_pan": 30.0}})
+    assert r.status_code == 200
+    assert r.json()["status"] == "error" and "serial read failed" in r.json()["reason"]
+
+
 def test_second_end_of_a_run_is_409_and_keeps_the_verdict(daemon_client):
     c = daemon_client
     run_id = _start_run(c)

@@ -63,7 +63,7 @@ You need an SO-101 follower arm, two USB webcams (one on the wrist, one overview
    print(Cameras().names())
    ```
 
-   Run it with `python`. Every move blocks until it ends and returns a result whose `status` is `done`, `rejected` (the safety checks said no, `reason` tells why), `stopped`, `watchdog` or `error` (the arm backend failed mid move; the arm holds where it was last commanded).
+   Run it with `python`. Every move blocks until it ends and returns a result whose `status` is `done`, `rejected` (the safety checks said no, `reason` tells why), `stopped`, `watchdog` or `error` (the arm backend failed; mid move the arm holds where it was last commanded. If that hold or the next read fails too, the stop latches until the operator resumes, and `orah run` pauses for the operator after two move errors in a row).
 
 6. **Open the dashboard** in a third terminal, then browse to <http://127.0.0.1:8766>:
 

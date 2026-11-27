@@ -1,5 +1,8 @@
 """AgentLoop: model turns and tool calls until a stop tool, a halt or the step limit.
 
+A halt is the stop tool, a move that returned stopped/watchdog, MAX_MOVE_ERRORS consecutive
+move errors, or whatever `halt_check` reports; the engine then pauses for the operator.
+
 Every message is appended to a JSONL transcript (images stored as frame files next to it).
 Only the newest `max_images_in_context` images are sent to the model; older ones become a
 text note with their path, and each tool result's text is cut to its head and tail
@@ -29,6 +32,8 @@ __all__ = ["AgentLoop", "LoopOutcome", "encode_frame"]
 MAX_SIDE = 640
 NO_TOOL_NUDGE = "No tool call in your last message. To continue, call a tool."
 HALTED_MOVE = re.compile(r"^move (stopped|watchdog)\b")
+MOVE_RESULT = re.compile(r"^move (\w+)\b")
+MAX_MOVE_ERRORS = 2  # consecutive move "error" results that halt the loop (R50)
 MAX_RESULT_CHARS = 8_000  # of each tool result's text in the model context (full in transcript)
 
 
@@ -111,6 +116,7 @@ class AgentLoop:
         self.messages: list[Message] = []
         self.step = 0  # model turns so far, across step_until calls (labels frames)
         self._pending: tuple[str, list[str]] | None = None  # (call id, skipped call ids)
+        self._move_errors = 0  # consecutive move results with status "error"
         self.folder.mkdir(parents=True, exist_ok=True)
         if system:
             self._add(Message(role="system", text=system))
@@ -151,14 +157,27 @@ class AgentLoop:
                     self._pending = (call.id, rest)
                     return LoopOutcome("tool", call.name, call.args, steps, call.id)
                 res = self._execute(call)
-                reason = _halt_reason(call.name, res)
+                reason = _halt_reason(call.name, res) or self._move_error_halt(res)
                 if reason is None and self.halt_check is not None:
                     reason = self.halt_check(call.name, res)
                 if reason:
+                    self._move_errors = 0  # the operator looks at the arm before it goes on
                     self._skip(rest, f"the arm was stopped ({reason})")
                     return LoopOutcome("halted", call.name, {"reason": reason}, steps, call.id)
 
     # ---- internals -----------------------------------------------------------------------
+
+    def _move_error_halt(self, res: ToolResult) -> str | None:
+        """A failing bus must not be pounded: MAX_MOVE_ERRORS move errors in a row (other
+        tools in between do not count) halt the loop for the operator."""
+        m = MOVE_RESULT.match(res.text)
+        if m is None:
+            return None
+        self._move_errors = self._move_errors + 1 if m.group(1) == "error" else 0
+        if self._move_errors >= MAX_MOVE_ERRORS:
+            return (f"{self._move_errors} moves in a row failed with an arm backend error; "
+                    "the operator should check the arm and its cable")
+        return None
 
     def _execute(self, call) -> ToolResult:
         self._emit("tool_call", {"name": call.name, "args": _short(call.args)})

@@ -20,7 +20,9 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
 - From a start outside the envelope only recovery paths are allowed (see
   `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
 - A backend exception mid move (a failing bus) is caught: the controller writes a hold at
-  the last commanded waypoint (best effort) and the move returns status "error".
+  the last commanded waypoint (best effort) and the move returns status "error". If the hold
+  or the follow-up read fails too, the stop latches (latched_by "backend"). A read
+  failure before planning returns "error" too, with nothing written.
 - Torque is enabled when the controller is created; only `relax()` disables it. A move
   enables it again only when it is off (after relax), never while it is on: re-enabling
   re-aligns the arm goals with the present (gravity-sagged) pose.
@@ -68,6 +70,14 @@ class MoveResult:
 
 class _Reject(Exception):
     pass
+
+
+class _MoveFailed(Exception):
+    """A backend call raised mid move; `hold_failed` if the best-effort hold raised too."""
+
+    def __init__(self, cause: Exception, hold_failed: bool):
+        super().__init__(str(cause))
+        self.cause, self.hold_failed = cause, hold_failed
 
 
 def controller_limits(arm: ArmBackend) -> dict[str, tuple[float, float]]:
@@ -309,7 +319,7 @@ class MotionController:
         self, make_goal: Callable[[dict[str, float]], dict[str, float]], speed_scale: float
     ) -> MoveResult:
         if not self._slot.acquire(blocking=False):
-            return MoveResult("rejected", "busy", self._read())
+            return MoveResult("rejected", "busy", self._read_or({}))
         try:
             with self._state:
                 if self._halted:  # latched: nothing is planned or written
@@ -321,8 +331,12 @@ class MotionController:
                     self._idle.clear()
                     self._last_beat = time.monotonic()  # the watchdog counts from here
             if latched is not None:
-                return MoveResult("stopped", latched, self._read())
-            current = self._read()
+                return MoveResult("stopped", latched, self._read_or({}))
+            try:
+                current = self._read()
+            except Exception as exc:  # noqa: BLE001 - a bus failure is a result, not a 500
+                return MoveResult("error", f"arm backend error reading the joints before the "
+                                  f"move: {type(exc).__name__}: {exc}; nothing was written", {})
             with self._state:
                 torque_on = self._torque
             if not torque_on or self._cmd_gripper is None:
@@ -351,10 +365,8 @@ class MotionController:
                 return MoveResult("rejected", str(exc), current)
             try:
                 status = self._run(waypoints)
-            except Exception as exc:  # noqa: BLE001 - a bus failure is a result, not a 500
-                reason = (f"arm backend error during the move: {type(exc).__name__}: {exc}; "
-                          "the arm holds at the last commanded waypoint (best effort)")
-                return MoveResult("error", reason, self._read_or(current))
+            except _MoveFailed as failed:  # a bus failure is a result, not a 500
+                return self._backend_error(failed, current)
             if status == "watchdog":  # a lost client must not get its arm moved again
                 with self._state:
                     self._latch("watchdog", LATCHED_WATCHDOG)
@@ -365,6 +377,26 @@ class MotionController:
                 self._stop.clear()
                 self._idle.set()
             self._slot.release()
+
+    def _backend_error(self, failed: "_MoveFailed", current: dict[str, float]) -> MoveResult:
+        """A single transient error leaves the latch alone; if the hold or the follow-up read
+        fails too, the bus is likely gone and the stop latches (latched_by "backend", R50)."""
+        err = f"{type(failed.cause).__name__}: {failed.cause}"
+        try:
+            final = self._read()
+            read_failed = False
+        except Exception:  # noqa: BLE001 - the bus may still be failing
+            final, read_failed = current, True
+        if not (failed.hold_failed or read_failed):
+            return MoveResult("error", f"arm backend error during the move: {err}; the arm "
+                              "holds at the last commanded waypoint", final)
+        also = "the hold" if failed.hold_failed else "the follow-up read"
+        reason = (f"arm backend error during the move ({err}) and {also} failed too; the "
+                  f"arm may not be holding and the stop is latched: {MUST_RESUME} before it "
+                  "can move again")
+        with self._state:
+            self._latch("backend", reason)
+        return MoveResult("error", reason, final)
 
     def _read_or(self, fallback: dict[str, float]) -> dict[str, float]:
         try:
@@ -377,12 +409,13 @@ class MotionController:
             return "stopped"
         try:
             return self._drive(waypoints)
-        except Exception:
+        except Exception as exc:
             try:  # best effort: hold where the arm was last commanded
                 self._hold(self._last_written)
-            except Exception:  # noqa: BLE001, S110 - the original error is reported
-                pass
-            raise
+                hold_failed = False
+            except Exception:  # noqa: BLE001 - the original error is reported
+                hold_failed = True
+            raise _MoveFailed(exc, hold_failed) from exc
 
     def _drive(self, waypoints: list[dict[str, float]]) -> Status:
         self._last_written = None
