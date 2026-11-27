@@ -247,7 +247,11 @@ def create_app(
 
     @app.get("/health")
     def health(ctx: RunCtx) -> dict:
-        out = {"ok": True, "moving": ctl.moving}
+        out = {
+            "ok": True,
+            "moving": ctl.moving,
+            "heartbeat_timeout_s": cfg.daemon.heartbeat_timeout_s,
+        }
         best_effort("request", ctx.request, ctx.run_id)
         return out
 
