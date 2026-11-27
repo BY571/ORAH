@@ -57,3 +57,36 @@ def doctor(config: Path | None = ConfigOpt) -> None:
     typer.echo(doctor_mod.format_table(checks))
     if doctor_mod.failed(checks):
         raise typer.Exit(1)
+
+
+@app.command()
+def mcp(config: Path | None = ConfigOpt) -> None:
+    """Serve ORAH's tools to an MCP client over stdio (e.g. `claude mcp add orah -- orah mcp`)."""
+    from orah import paths
+    from orah.config import ConfigError, load_config
+    from orah.library import Library
+    from orah.mcp_server import build_server, log, run_stdio
+    from orah.sdk import Cameras, Robot
+    from orah.session import CodeSession
+    from orah.tools import ToolContext
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        log(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    url = f"http://{cfg.daemon.host if cfg.daemon.host not in ('0.0.0.0', '::', '') else '127.0.0.1'}:{cfg.daemon.port}"
+    drop_env = {a.key_env for a in cfg.agents.values() if a.key_env}
+    session = CodeSession(url, None, drop_env=drop_env)
+    try:
+        session.start()
+    except Exception as exc:  # noqa: BLE001 - the server still serves the other tools
+        log(f"code session failed to start: {exc}")
+    ctx = ToolContext(
+        Robot(url, client="mcp"), Cameras(url, client="mcp"), session,
+        Library(paths.library_dir()), cfg, None,
+    )
+    try:
+        run_stdio(build_server(ctx))
+    finally:
+        session.shutdown()
