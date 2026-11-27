@@ -320,6 +320,65 @@ def test_backend_error_mid_move_holds_and_returns_error(kin):
     assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"  # the slot was released
 
 
+class DeadBusArm(SignalArm):
+    """From the n-th write on, writes fail (the hold too); reads fail when `reads_fail`."""
+
+    def __init__(self, fail_from, reads_fail=False, **kw):
+        super().__init__(**kw)
+        self.fail_from, self.writes, self.reads_fail, self.failing = fail_from, 0, reads_fail, False
+
+    def write_joints(self, target):
+        self.writes += 1
+        if self.writes >= self.fail_from:
+            self.failing = True
+            raise OSError("serial write failed")
+        super().write_joints(target)
+
+    def read_joints(self):
+        if self.failing and self.reads_fail:
+            raise OSError("serial read failed")
+        return super().read_joints()
+
+
+def _ctl(arm, kin):
+    arm.connect()
+    cfg = _cfg()
+    return MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0,
+                            tick_s=TICK)
+
+
+def test_a_single_transient_backend_error_does_not_latch(kin):
+    ctl = _ctl(FlakyArm(5, initial=HOME), kin)  # one failed write; hold and read work
+    assert ctl.move_joints(FAR).status == "error"
+    assert ctl.state()["stop_latched"] is False
+    assert ctl.latched_by is None
+
+
+@pytest.mark.parametrize("reads_fail", [False, True], ids=["hold-fails", "hold-and-read-fail"])
+def test_backend_error_latches_when_the_hold_also_fails(kin, reads_fail):
+    ctl = _ctl(DeadBusArm(5, reads_fail=reads_fail, initial=HOME), kin)
+    res = ctl.move_joints(FAR)
+    assert res.status == "error"
+    assert ctl.latched_by == "backend"
+    assert ctl.stop_latched is True  # state() would read the dead bus
+    assert "serial write failed" in res.reason and "the operator must resume" in res.reason
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "stopped"
+
+
+def test_backend_error_latches_when_the_follow_up_read_fails(kin):
+    class HoldOkReadFails(FlakyArm):
+        def read_joints(self):
+            if self.writes >= self.fail_at:
+                raise OSError("serial read failed")
+            return super().read_joints()
+
+    ctl = _ctl(HoldOkReadFails(5, initial=HOME), kin)
+    res = ctl.move_joints(FAR)
+    assert res.status == "error"
+    assert ctl.latched_by == "backend"
+    assert ctl.stop_latched is True and "serial write failed" in res.reason
+
+
 class ReadFailArm(SignalArm):
     """read_joints raises once armed (the bus drops between two moves)."""
 
