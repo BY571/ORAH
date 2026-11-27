@@ -622,3 +622,14 @@ def test_speed_scale_scales_tip_cap_too(kin):
         assert ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale).status == "done"
         counts[scale] = len(arm.history)
     assert counts[0.5] == pytest.approx(2 * counts[1.0], abs=2)
+
+
+def test_speed_scale_scales_joint_cap_exactly(kin):
+    counts = {}
+    for scale in (1.0, 0.5, 0.05, 7.0):
+        arm, ctl = _make(kin, max_ee_speed_mps=1e6)  # tip cap out of the way
+        assert ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale).status == "done"
+        counts[scale] = len(arm.history)
+    assert counts[0.5] == 2 * counts[1.0]
+    assert counts[0.05] == 20 * counts[1.0]
+    assert counts[7.0] == counts[1.0]

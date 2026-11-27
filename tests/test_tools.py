@@ -350,3 +350,14 @@ def test_no_file_level_noqa():
 
     import orah.tools as m
     assert "ruff: noqa" not in Path(m.__file__).read_text()
+
+
+@pytest.mark.parametrize("name", ["move_joints", "move_to", "move_delta", "home"])
+def test_move_tools_warn_slow_moves(tools, name):
+    d = tools[name].description
+    assert "tip speed" in d and "tens of seconds" in d
+
+
+def test_run_python_description_mentions_move_timeout(tools):
+    d = tools["run_python"].description
+    assert "timeout_s long enough for its moves" in d and "timeout stops the arm" in d
