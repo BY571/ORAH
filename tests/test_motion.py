@@ -418,6 +418,20 @@ def test_state_reports(kin):
     assert len(s["ee_pose"]["rpy"]) == 3
     assert s["moving"] is False
     assert s["torque"] is True
+    assert s["stop_latched"] is False and s["stop_reason"] is None
+
+
+def test_state_reports_stop_latch_and_reason(kin):
+    _arm, ctl = _make(kin)
+    ctl.stop()
+    s = ctl.state()
+    assert ctl.stop_latched is True
+    assert s["stop_latched"] is True and "orah resume" in s["stop_reason"]
+    ctl.resume()
+    assert ctl.stop_latched is False and ctl.state()["stop_reason"] is None
+    _arm, ctl = _make(kin, timeout=0.1)
+    assert ctl.move_joints(FAR).status == "watchdog"
+    assert "watchdog" in ctl.state()["stop_reason"]
 
 
 def test_state_while_moving(kin):
@@ -425,6 +439,7 @@ def test_state_while_moving(kin):
     t, _ = _in_thread(ctl.move_joints, FAR)
     assert arm.first_write.wait(JOIN_S)
     assert ctl.state()["moving"] is True
+    assert ctl.moving is True
     ctl.stop()
     _join(t)
 

@@ -194,17 +194,30 @@ class MotionController:
         with self._state:
             self._last_beat = time.monotonic()
 
+    @property
+    def moving(self) -> bool:
+        with self._state:
+            return self._moving
+
+    @property
+    def stop_latched(self) -> bool:
+        with self._state:
+            return self._halted
+
     def state(self) -> dict:
         with self._io:
             joints = self.arm.read_joints()
         pose = self.kin.fk(joints)
         with self._state:
-            moving, torque = self._moving, self._torque
+            moving, torque, halted = self._moving, self._torque, self._halted
+            reason = self._latch_reason if halted else None
         return {
             "joints": joints,
             "ee_pose": {"xyz": list(pose.xyz), "rpy": list(pose.rpy) if pose.rpy else None},
             "moving": moving,
             "torque": torque,
+            "stop_latched": halted,
+            "stop_reason": reason,
         }
 
     # ---- internals ----------------------------------------------------------------------
