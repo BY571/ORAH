@@ -23,6 +23,8 @@ POINT_FRAMES = {"elbow": ELBOW_FRAME, "wrist": WRIST_FRAME, "gripper_tip": TIP_F
 
 ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
 IK_TOLERANCE_M = 0.005
+# (shoulder_lift, elbow_flex, wrist_flex) restarts tried when the seed does not converge
+FALLBACK_POSTURES = [(-60, 60, 0), (-20, 40, 40), (20, 60, 20), (-80, 90, 30), (40, 20, 0)]
 
 
 class IKError(Exception):
@@ -54,6 +56,11 @@ def _rpy(m: np.ndarray) -> tuple[float, float, float]:
 class Kinematics:
     def __init__(self, urdf_path: Path | str = URDF_PATH):
         self._k = RobotKinematics(str(urdf_path), TIP_FRAME, list(ARM_JOINTS))
+        # Position-only IK must not spin the (position-irrelevant) wrist roll to a limit, so it
+        # solves over the other joints with wrist_roll held at the seed value.
+        self._k4 = RobotKinematics(str(urdf_path), TIP_FRAME, list(ARM_JOINTS[:4]))
+        for name in ("wrist_roll", "gripper"):
+            self._k4.solver.mask_dof(name)  # the solver must not move these
         self._lock = threading.Lock()  # placo state is shared, so calls are serialized
 
     @staticmethod
@@ -73,24 +80,44 @@ class Kinematics:
                 for name, frame in POINT_FRAMES.items()
             }
 
+    def _solve(self, start: np.ndarray, t: np.ndarray, position_only: bool):
+        if position_only:  # wrist_roll stays at the start value
+            roll = float(start[4])
+            self._k4.robot.set_joint("wrist_roll", np.deg2rad(roll))
+            sol4 = self._k4.inverse_kinematics(
+                start[:4], t, position_weight=1.0, orientation_weight=0.0, max_iters=50
+            )
+            sol = np.append(sol4, roll)
+            self._k4.forward_kinematics(sol4)
+            reached = self._k4.robot.get_T_world_frame(TIP_FRAME)[:3, 3]
+        else:
+            sol = self._k.inverse_kinematics(
+                start, t, position_weight=1.0, orientation_weight=0.1, max_iters=50
+            )
+            reached = self._k.forward_kinematics(sol)[:3, 3]
+        return sol, float(np.linalg.norm(reached - t[:3, 3]))
+
     def ik(self, target: Pose, seed: dict[str, float]) -> dict[str, float]:
         """Joints reaching `target`; position only when `target.rpy` is None."""
         t = np.eye(4)
         t[:3, 3] = target.xyz
         if target.rpy is not None:
             t[:3, :3] = _rot(target.rpy)
+        pan = float(np.degrees(np.arctan2(target.xyz[1], target.xyz[0])))
+        starts = [self._vec(seed)]
+        for lift, elbow, wflex in FALLBACK_POSTURES:
+            starts.append(np.array([pan, lift, elbow, wflex, seed["wrist_roll"]], dtype=float))
+        best, err = None, float("inf")
         with self._lock:
-            sol = self._k.inverse_kinematics(
-                self._vec(seed),
-                t,
-                position_weight=1.0,
-                orientation_weight=0.0 if target.rpy is None else 0.1,
-                max_iters=50,
-            )
-            reached = self._k.forward_kinematics(sol)[:3, 3]
-        err = float(np.linalg.norm(reached - np.array(target.xyz)))
-        if not np.isfinite(err) or err > IK_TOLERANCE_M:
+            for start in starts:  # placo IK is local, so retry from other postures
+                sol, e = self._solve(start, t, target.rpy is None)
+                if np.isfinite(e) and e < err:
+                    best, err = sol, e
+                if err <= IK_TOLERANCE_M:
+                    break
+        if best is None or err > IK_TOLERANCE_M:
             raise IKError(f"target {target.xyz} unreachable: residual {err * 1000:.1f} mm")
+        sol = best
         out = {n: float(v) for n, v in zip(ARM_JOINTS, sol, strict=True)}
         if "gripper" in seed:
             out["gripper"] = seed["gripper"]

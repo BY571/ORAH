@@ -62,3 +62,11 @@ def test_ik_with_orientation_runs(kin):
 def test_ik_unreachable_raises(kin):
     with pytest.raises(IKError):
         kin.ik(Pose((1.0, 0.0, 0.1)), seed=HOME)
+
+
+@pytest.mark.parametrize("target", [(0.1, 0.0, 0.02), (0.2, 0.05, 0.1), (0.15, -0.05, 0.05)])
+def test_position_only_ik_keeps_wrist_roll(kin, target):
+    seed = {**HOME, "wrist_roll": 12.0}
+    sol = kin.ik(Pose(target), seed=seed)
+    assert sol["wrist_roll"] == 12.0
+    assert np.linalg.norm(np.array(kin.fk(sol).xyz) - target) <= 0.005

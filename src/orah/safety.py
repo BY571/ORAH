@@ -3,7 +3,11 @@
 import math
 
 from orah.config import RobotCfg
-from orah.kinematics import Kinematics
+from orah.kinematics import ARM_JOINTS, Kinematics
+
+# Extra clearance above table_z + table_margin per tracked point: the elbow and wrist points
+# are joint axes, but the STS3215 housings stick out about 2 cm around them.
+CLEARANCE_M = {"elbow": 0.03, "wrist": 0.03, "gripper_tip": 0.0}
 
 
 class SafetyViolation(Exception):
@@ -34,28 +38,43 @@ class Envelope:
         max_speed_dps: float,
         tick_s: float = 0.02,
     ) -> list[dict[str, float]]:
-        """Linear joint interpolation; waypoints exclude `start` and end exactly at `goal`."""
-        delta = max((abs(goal[n] - start[n]) for n in goal), default=0.0)
-        step = max_speed_dps * tick_s
-        n = max(1, math.ceil(delta / step - 1e-9))
+        """Linear joint interpolation; waypoints exclude `start` and end exactly at `goal`.
+
+        Joints missing from `goal` keep their start value. Speed is capped at
+        cfg.max_joint_speed_dps; a non-positive or non-finite speed or tick raises ValueError.
+        """
+        if not (math.isfinite(max_speed_dps) and max_speed_dps > 0):
+            raise ValueError(f"max_speed_dps must be finite and > 0, got {max_speed_dps}")
+        if not (math.isfinite(tick_s) and tick_s > 0):
+            raise ValueError(f"tick_s must be finite and > 0, got {tick_s}")
+        goal = {**start, **goal}
+        speed = min(max_speed_dps, self.cfg.max_joint_speed_dps)
+        delta = max(abs(goal[n] - start[n]) for n in goal)
+        n = max(1, math.ceil(delta / (speed * tick_s) - 1e-9))
         return [
             {name: start[name] + (goal[name] - start[name]) * i / n for name in goal}
             for i in range(1, n + 1)
         ]
 
     def check_path(self, waypoints: list[dict[str, float]]) -> None:
+        """Check every waypoint. Input must be dense plan() output: only the given waypoints
+        are tested, nothing between them, so sparse lists can hide a dip below the table."""
         floor = self.cfg.table_z + self.cfg.table_margin
         box = self.cfg.workspace
         for i, wp in enumerate(waypoints):
+            for name in ARM_JOINTS:
+                if name not in wp:
+                    raise SafetyViolation(f"missing joint {name}", i)
             try:
                 self.check_joints(wp)
             except SafetyViolation as exc:
                 raise SafetyViolation(exc.reason, i) from None
             points = self.kin.fk_points(wp)
             for name, p in points.items():
-                if p[2] < floor:
+                limit = floor + CLEARANCE_M[name]
+                if p[2] < limit:
                     raise SafetyViolation(
-                        f"{name} at z={p[2]:.3f} m is below the table limit {floor:.3f} m", i
+                        f"{name} at z={p[2]:.3f} m is below the table limit {limit:.3f} m", i
                     )
             for axis, v in zip("xyz", points["gripper_tip"], strict=True):
                 lo, hi = getattr(box, axis)

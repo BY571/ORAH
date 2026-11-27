@@ -52,6 +52,11 @@ def _min_z(kin, j):
     return min(p[2] for p in kin.fk_points(j).values())
 
 
+def _violates(kin, wp):
+    clearance = {"elbow": 0.03, "wrist": 0.03, "gripper_tip": 0.0}
+    return any(p[2] < 0.01 + clearance[n] for n, p in kin.fk_points(wp).items())
+
+
 def test_plan_respects_speed(kin):
     start = {**HOME, "shoulder_pan": 0.0}
     goal = {**HOME, "shoulder_pan": 90.0}
@@ -76,7 +81,7 @@ def test_path_into_table_rejected(kin):
     wps = env.plan(HOME, goal, 60.0)
     with pytest.raises(SafetyViolation, match="table") as ei:
         env.check_path(wps)
-    expected = next(i for i, w in enumerate(wps) if _min_z(kin, w) < 0.01)
+    expected = next(i for i, w in enumerate(wps) if _violates(kin, w))
     assert "table" in ei.value.reason
     assert ei.value.waypoint_index == expected > 0
 
@@ -119,3 +124,43 @@ def test_joint_limit_rejected(kin):
 
 def test_fk_points_are_arrays(kin):
     assert all(isinstance(p, np.ndarray) for p in kin.fk_points(HOME).values())
+
+
+@pytest.mark.parametrize("speed", [-60.0, 0.0, float("inf"), float("nan")])
+def test_plan_rejects_bad_speed(kin, speed):
+    with pytest.raises(ValueError):
+        _env(kin).plan(HOME, {**HOME, "shoulder_pan": 90.0}, speed)
+
+
+@pytest.mark.parametrize("tick", [0.0, -0.02])
+def test_plan_rejects_bad_tick(kin, tick):
+    with pytest.raises(ValueError):
+        _env(kin).plan(HOME, {**HOME, "shoulder_pan": 90.0}, 60.0, tick_s=tick)
+
+
+def test_plan_clamps_speed_to_config_cap(kin):
+    env = _env(kin, max_joint_speed_dps=30.0)
+    wps = env.plan(HOME, {**HOME, "shoulder_pan": 90.0}, 600.0, tick_s=0.02)
+    assert len(wps) >= 150  # 90 deg at 30 dps, 0.6 deg per tick
+
+
+def test_elbow_housing_clearance_rejected(kin):
+    elbow_z = kin.fk_points(HOME)["elbow"][2]
+    tip_z = kin.fk_points(HOME)["gripper_tip"][2]
+    table_z = elbow_z - 0.01 - 0.02  # elbow sits margin + 2 cm above the table
+    assert tip_z > table_z + 0.01
+    with pytest.raises(SafetyViolation, match="elbow") as ei:
+        _env(kin, table_z=table_z).check_path([HOME])
+    assert "table" in ei.value.reason
+
+
+def test_partial_goal_merged_with_start(kin):
+    wps = _env(kin).plan(HOME, {"shoulder_pan": 10.0}, 60.0)
+    assert wps[-1] == {**HOME, "shoulder_pan": 10.0}
+
+
+def test_missing_arm_joint_is_violation_not_keyerror(kin):
+    partial = {k: v for k, v in HOME.items() if k != "wrist_flex"}
+    with pytest.raises(SafetyViolation, match="missing joint wrist_flex") as ei:
+        _env(kin).check_path([HOME, partial])
+    assert ei.value.waypoint_index == 1
