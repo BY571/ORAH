@@ -468,6 +468,7 @@ def test_recovery_move_getting_worse_rejected(kin):
     assert res.status == "rejected"
     assert res.reason.startswith("arm is outside the safe envelope (elbow_flex 99.0 > 96.8)")
     assert "home()" in res.reason
+    assert "run `orah relax`, move it by hand into the workspace, then `orah resume`" in res.reason
     assert arm.history == []
 
 

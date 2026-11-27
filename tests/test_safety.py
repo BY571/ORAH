@@ -255,3 +255,37 @@ def test_gripper_only_path_allowed_from_outside(kin):
     env.check_path(wps, start=OUTSIDE)
     with pytest.raises(SafetyViolation):
         env.check_path(wps)  # without the start the strict rule applies
+
+
+def test_recovery_bypass_regression_new_table_collision_rejected(kin):
+    """A large harmless deficit (tip outside the box) must not pay for a new table collision."""
+    from pathlib import Path
+
+    from orah.config import load_config
+    from orah.kinematics import urdf_joint_limits
+
+    cfg = load_config(Path(__file__).parent.parent / "examples" / "config.example.yaml").robot
+    env = Envelope(cfg, kin, {**urdf_joint_limits(), "gripper": (0.0, 100.0)})
+    start = {"shoulder_pan": 56.4, "shoulder_lift": 54.6, "elbow_flex": 58.2,
+             "wrist_flex": 81.3, "wrist_roll": 96.7, "gripper": 0.0}
+    goal = {"shoulder_pan": 55.2, "shoulder_lift": -81.1, "elbow_flex": 55.7,
+            "wrist_flex": 40.8, "wrist_roll": 105.4, "gripper": 0.0}
+    wps = env.plan(start, goal, 15.0, tick_s=0.02)
+    assert env.violation(goal)[0] == 0.0
+    assert min(kin.fk_points(w)["gripper_tip"][2] for w in wps) < 0.0  # the path hits the table
+    with pytest.raises(SafetyViolation, match="gripper_tip z"):
+        env.check_path(wps, start=start)
+
+
+def test_recovery_terms_checked_separately(kin):
+    """A term clean at the start may not become violated, even by less than the start's worst."""
+    start = OUTSIDE  # only the elbow joint term is violated (0.22)
+    side = {**HOME, "elbow_flex": 98.0, "shoulder_pan": -10.0}  # tip swings to +y
+    tip_y = kin.fk(side).xyz[1]
+    env = _env(kin, workspace={"x": (-0.5, 0.5), "y": (-0.5, tip_y - 0.001), "z": (-0.5, 0.5)})
+    assert env.violation(start) == pytest.approx((0.22, "elbow_flex 99.0 > 96.8"))
+    v_side, _ = env.violation(side)
+    assert 0 < v_side < env.violation(start)[0]  # the max-only rule would accept this path
+    with pytest.raises(SafetyViolation, match="gripper_tip y") as ei:
+        env.check_path([side, HOME], start=start)
+    assert ei.value.waypoint_index == 0

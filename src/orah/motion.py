@@ -7,8 +7,8 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
 - Every move is planned with `Envelope.plan` and fully checked with `Envelope.check_path`
   before anything is written; a rejected move writes nothing, not even torque.
 - The control loop checks the stop event and the watchdog once per tick. On either it holds
-  where it stopped: torque on, the last commanded waypoint re-commanded (the real backend
-  turns that into its present position), then it returns. Nothing writes to the arm after a
+  at the last commanded waypoint: torque on and that waypoint written again as the goal
+  (the arm stops within one tick of it), then it returns. Nothing writes to the arm after a
   move has returned.
 - `stop()` latches: until `resume()`, every move returns `stopped` without planning or
   writing. A stop can therefore not be lost in the window where a move is starting.
@@ -309,7 +309,10 @@ class MotionController:
         return None
 
     def _hold(self, last: dict[str, float] | None) -> None:
-        """Hold where the arm stopped: torque on first, then re-command the last waypoint.
+        """Hold at the last commanded waypoint: torque on (if off), then write it again.
+
+        The waypoint goes straight to write_joints as the goal; there is no re-alignment to
+        the present position.
 
         While relax() is running, torque is left alone (relax turns it off next).
         """
@@ -325,7 +328,8 @@ class MotionController:
 
 _REASONS: dict[str, str] = {
     "done": "",
-    "stopped": "stop requested; the arm holds where it stopped (torque on)",
-    "watchdog": "no heartbeat while moving; the arm holds where it stopped (torque on) and the "
+    "stopped": "stop requested; the arm holds at the last commanded waypoint (torque on)",
+    "watchdog": "no heartbeat while moving; the arm holds at the last commanded waypoint (torque on) "
+    "and the "
     "stop is latched: run `orah resume` (or POST /resume) to move again",
 }
