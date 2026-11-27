@@ -214,15 +214,15 @@ def test_stop_in_acquire_window_not_lost(kin):
 def test_relax_race_move_between_stop_and_slot(kin):
     arm, ctl = _make(kin)
     racer = {}
-    real_stop = ctl.stop
+    real_halt = ctl._halt_running  # relax's halt step (it latched just before)
 
     def stop_then_race():
-        real_stop()
+        real_halt()
         t, box = _in_thread(ctl.move_joints, FAR)  # a move arriving inside relax()
         t.join(JOIN_S)
         racer["result"] = box.get("result")
 
-    ctl.stop = stop_then_race
+    ctl._halt_running = stop_then_race
     ctl.relax()
     assert racer["result"].status == "stopped"
     assert arm.history == []
@@ -555,3 +555,49 @@ def test_watchdog_trip_latches_until_resume(kin):
     ctl.resume()
     ctl.heartbeat()
     assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"
+
+
+# ---- latch epoch (R28) ------------------------------------------------------------------------
+
+
+def test_stop_returns_epoch_and_whether_already_latched(kin):
+    _, ctl = _make(kin)
+    first, already = ctl.stop("session")
+    assert already is False
+    second, already = ctl.stop("cli")
+    assert already is True and second == first + 1
+    assert ctl.state()["latched_by"] == "cli"
+
+
+def test_resume_with_stale_stop_id_is_refused(kin):
+    _, ctl = _make(kin)
+    own, _ = ctl.stop("session")
+    ctl.stop("cli")  # operator stops on top of the session's own stop
+    assert ctl.resume(own) is False
+    assert ctl.stop_latched and ctl.state()["latched_by"] == "cli"
+    assert ctl.resume() is True  # unconditional operator resume
+    assert not ctl.stop_latched and ctl.state()["latched_by"] is None
+
+
+def test_resume_with_current_stop_id_clears(kin):
+    _, ctl = _make(kin)
+    own, _ = ctl.stop("session")
+    assert ctl.resume(own) is True
+    assert not ctl.stop_latched
+
+
+def test_relax_and_watchdog_bump_the_epoch(kin):
+    _, ctl = _make(kin, timeout=0.1)
+    own, _ = ctl.stop("session")
+    ctl.resume(own)
+    own, _ = ctl.stop("session")
+    ctl.relax("cli")
+    assert ctl.resume(own) is False and ctl.state()["latched_by"] == "cli"
+    ctl.resume()
+    ctl.heartbeat()
+    own, _ = ctl.stop("session")
+    ctl.resume(own)
+    own2, _ = ctl.stop("session")
+    ctl.resume(own2)
+    assert ctl.move_joints(FAR).status == "watchdog"
+    assert ctl.resume(own2) is False and ctl.state()["latched_by"] == "watchdog"

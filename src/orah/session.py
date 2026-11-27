@@ -8,8 +8,13 @@ next cell.
 
 Timeouts: the session POSTs `/stop` (halt and hold, latched), then interrupts the kernel; a
 kernel that does not answer the interrupt within 5 s is restarted. Because that stop is
-automatic, the session POSTs `/resume` before its next cell. A stop the operator latched
-while no timeout happened is never cleared here.
+automatic, the session resumes it before its next cell, with the `stop_id` its `/stop`
+returned: the daemon refuses when anyone stopped, relaxed or tripped the watchdog since
+(R28), and the session never resumes a latch that was already set when it stopped.
+
+Limits per cell (R29): stdout 50 kB and error 20 kB (head and tail kept), 8 images, 5 MB per
+PNG. The kernel runs in `workdir` (`<data>/scratch/<run id or session-...>`) with secrets
+removed from its environment (R30).
 
 Every agent cell is logged through the daemon as a `code` event (stored as `client.code`)
 with `{seq, code, timed_out, error}`. orahd has no endpoint that writes `<run>/code/<seq>.py`,
@@ -22,10 +27,12 @@ import base64
 import os
 import queue
 import re
+import secrets
 import sys
 import time
 import warnings
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Self
 
@@ -36,12 +43,19 @@ from jupyter_client import KernelManager
 from jupyter_client.kernelspec import KernelSpec, KernelSpecManager
 
 from orah import paths
+from orah.config import ConfigError, load_config
 
 __all__ = ["CodeSession", "ExecResult"]
 
 INTERRUPT_GRACE_S = 5.0
 STARTUP_TIMEOUT_S = 60.0
 _POLL_S = 0.2
+MAX_STDOUT = 50_000
+MAX_ERROR = 20_000
+MAX_IMAGES = 8
+MAX_PNG_BYTES = 5_000_000
+_SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+OPERATOR_STOPPED = "the operator stopped the arm; ask them to run `orah resume`"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 _STARTUP = '''
@@ -104,24 +118,69 @@ class _SpecManager(KernelSpecManager):
         )
 
 
+class _Capped:
+    """Text buffer that keeps the first and last `limit / 2` characters."""
+
+    def __init__(self, limit: int) -> None:
+        self.half = limit // 2
+        self.head = ""
+        self.tail = ""
+        self.total = 0
+
+    def add(self, text: str) -> None:
+        self.total += len(text)
+        room = self.half - len(self.head)
+        if room > 0:
+            self.head += text[:room]
+            text = text[room:]
+        if text:
+            self.tail = (self.tail + text)[-self.half:]
+
+    def text(self) -> str:
+        dropped = self.total - len(self.head) - len(self.tail)
+        if dropped <= 0:
+            return self.head + self.tail
+        return f"{self.head}\n[... {dropped} chars truncated]\n{self.tail}"
+
+
+def _cap(text: str, limit: int) -> str:
+    buf = _Capped(limit)
+    buf.add(text)
+    return buf.text()
+
+
 class _Outcome:
     def __init__(self) -> None:
-        self.out: list[str] = []
+        self.out = _Capped(MAX_STDOUT)
         self.images: list[np.ndarray] = []
+        self.images_dropped = 0
+        self.notes: list[str] = []
         self.error: str | None = None
+        self.traceback: list[str] = []
         self.status = "running"  # -> done, timeout, died
         self.msg_id = ""
 
 
 class CodeSession:
-    def __init__(self, daemon_url: str, run_id: str | None, timeout_s: float = 60.0):
+    def __init__(
+        self,
+        daemon_url: str,
+        run_id: str | None,
+        timeout_s: float = 60.0,
+        drop_env: set[str] | None = None,
+    ):
+        if run_id is not None and (Path(run_id).name != run_id or run_id in (".", "..")):
+            raise ValueError(f"invalid run id: {run_id!r}")
         self.daemon_url = daemon_url.rstrip("/")
         self.run_id = run_id
         self.timeout_s = timeout_s
+        self.drop_env = set(drop_env or ())
+        name = run_id or f"session-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        self.workdir = paths.data_dir() / "scratch" / name
         self._km: KernelManager | None = None
         self._kc = None
         self._seq = 0
-        self._resume_pending = False  # our own timeout stop, to clear before the next cell
+        self._own_stop: int | None = None  # stop_id of our own automatic stop, to resume
         self._lib_sig = None
         headers = {"X-Orah-Client": "code-session"}
         if run_id:
@@ -158,16 +217,21 @@ class CodeSession:
             raise RuntimeError("session not started")
         timeout = self.timeout_s if timeout_s is None else timeout_s
         notes: list[str] = []
-        if self._resume_pending:
+        if self._own_stop is not None:
             try:
-                self._post("/resume")
-                self._resume_pending = False
-            except httpx.HTTPError as exc:
+                out = self._post("/resume", {"stop_id": self._own_stop})
+                self._own_stop = None
+                if not out.get("resumed", False):
+                    notes.append(OPERATOR_STOPPED)
+            except (httpx.HTTPError, ValueError) as exc:
                 notes.append(f"could not resume after the last timeout stop: {exc}")
         sig = self._library_signature()
         if sig != self._lib_sig:
-            self._lib_sig = sig
-            self._execute(_REFRESH_LIB, STARTUP_TIMEOUT_S, silent=True)
+            ref = self._execute(_REFRESH_LIB, STARTUP_TIMEOUT_S, silent=True)
+            if ref.status == "done" and ref.error is None:
+                self._lib_sig = sig
+            else:  # retried before the next cell
+                notes.append(f"skill library refresh failed: {ref.error or ref.status}")
 
         self._seq += 1
         res = self._execute(code, timeout)
@@ -178,12 +242,18 @@ class CodeSession:
             res.error = self._handle_death()
         error = "\n".join([*notes, res.error] if res.error else notes) or None
         self._log_cell(self._seq, code, timed_out, error)
-        return ExecResult("".join(res.out), error, res.images, timed_out)
+        stdout = res.out.text()
+        extra = list(res.notes)
+        if res.images_dropped:
+            extra.append(f"[{res.images_dropped} images dropped: at most {MAX_IMAGES} per cell]")
+        if extra:
+            stdout += ("" if not stdout or stdout.endswith("\n") else "\n") + "\n".join(extra)
+        return ExecResult(stdout, error, res.images, timed_out)
 
     # ---- internals ------------------------------------------------------------------------
 
     def _launch(self) -> None:
-        env = dict(os.environ)
+        env = _scrub_env(dict(os.environ), self.drop_env)
         env.pop("ORAH_RUN_ID", None)
         if self.run_id:
             env["ORAH_RUN_ID"] = self.run_id
@@ -192,7 +262,8 @@ class CodeSession:
         src = str(Path(__file__).resolve().parents[1])
         env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
         km = KernelManager(kernel_name="orah", kernel_spec_manager=_SpecManager())
-        km.start_kernel(env=env)
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        km.start_kernel(env=env, cwd=str(self.workdir))
         self._km = km
         try:
             kc = km.blocking_client()
@@ -249,36 +320,34 @@ class CodeSession:
                 continue
             kind, content = msg["msg_type"], msg["content"]
             if kind == "stream":
-                res.out.append(content.get("text", ""))
+                res.out.add(content.get("text", ""))
             elif kind in ("execute_result", "display_data"):
                 data = content.get("data", {})
                 png = data.get("image/png")
                 if png is not None:
-                    img = _decode_png(png)
-                    if img is not None:
-                        res.images.append(img)
+                    _add_image(res, png)
                 elif "text/plain" in data:
                     text = data["text/plain"]
-                    res.out.append(text if text.endswith("\n") else text + "\n")
+                    res.out.add(text if text.endswith("\n") else text + "\n")
             elif kind == "error":
                 tb = content.get("traceback") or []
-                text = "\n".join(tb) if tb else f"{content.get('ename')}: {content.get('evalue')}"
-                res.error = _ANSI.sub("", text)
+                res.traceback = [_ANSI.sub("", t) for t in tb]
+                text = "\n".join(res.traceback) if tb else (
+                    f"{content.get('ename')}: {content.get('evalue')}"
+                )
+                res.error = _cap(text, MAX_ERROR)
             elif kind == "status" and content.get("execution_state") == "idle":
                 res.status = "done"
                 return
 
     def _handle_timeout(self, res: _Outcome, timeout: float) -> str:
         parts = [f"timed out after {timeout:g} s: the code was interrupted"]
-        try:  # stop first: halting the arm matters more than the kernel
-            self._post("/stop")
-            self._resume_pending = True
-            parts.append("the arm was stopped and holds (moves resume on the next cell)")
-        except httpx.HTTPError as exc:
-            parts.append(f"WARNING: could not stop the arm: {exc}")
+        # stop first: halting the arm matters more than the kernel
+        parts.append(self._auto_stop("the arm was stopped and holds"))
         self._km.interrupt_kernel()
         res.status = "running"
         res.error = None
+        res.traceback = []
         self._collect(res, res.msg_id, time.monotonic() + INTERRUPT_GRACE_S)
         if res.status != "done":
             self.restart()
@@ -286,21 +355,34 @@ class CodeSession:
                 "the kernel did not respond to the interrupt and was restarted, "
                 "so all variables are lost"
             )
-        return "; ".join(parts)
+        msg = "; ".join(parts)
+        if len(res.traceback) >= 2:  # last frame before the "KeyboardInterrupt" line
+            msg += "\ninterrupted at:\n" + _cap(res.traceback[-2], 2000)
+        return msg
 
     def _handle_death(self) -> str:
         msg = "the Python kernel died and was restarted, so all variables are lost"
-        try:  # its heartbeats are gone; halt any move it left behind
-            self._post("/stop")
-            self._resume_pending = True
-        except httpx.HTTPError as exc:
-            msg += f"; WARNING: could not stop the arm: {exc}"
+        # its heartbeats are gone; halt any move it left behind
+        msg += "; " + self._auto_stop("the arm was stopped and holds")
         self.restart()
         return msg
 
-    def _post(self, path: str, json: dict | None = None) -> None:
+    def _auto_stop(self, done: str) -> str:
+        """POST /stop; remember its stop_id for resuming only if the latch was ours alone."""
+        try:
+            out = self._post("/stop")
+        except (httpx.HTTPError, ValueError) as exc:
+            return f"WARNING: could not stop the arm: {exc}"
+        if out.get("already_latched", True) or not isinstance(out.get("stop_id"), int):
+            return f"{done}; it was already stopped by the operator, so it stays stopped"
+        self._own_stop = out["stop_id"]
+        return f"{done} (moves resume on the next cell)"
+
+    def _post(self, path: str, json: dict | None = None) -> dict:
         resp = self._http.post(path, json=json)
         resp.raise_for_status()
+        body = resp.json()
+        return body if isinstance(body, dict) else {}
 
     def _log_cell(self, seq: int, code: str, timed_out: bool, error: str | None) -> None:
         payload = {"seq": seq, "code": code, "timed_out": timed_out, "error": error}
@@ -318,10 +400,40 @@ class CodeSession:
         return (st.st_mtime_ns, st.st_ino, st.st_size)
 
 
+def _scrub_env(env: dict[str, str], drop: set[str]) -> dict[str, str]:
+    """Remove API keys and other secrets: agent code has no business reading them."""
+    names = set(drop)
+    try:
+        cfg = load_config()
+    except (ConfigError, OSError):
+        cfg = None
+    if cfg is not None:
+        names |= {a.key_env for a in cfg.agents.values() if a.key_env}
+    return {
+        k: v for k, v in env.items()
+        if k not in names and not k.upper().endswith(_SECRET_SUFFIXES)
+    }
+
+
+def _add_image(res: _Outcome, png) -> None:
+    if len(res.images) >= MAX_IMAGES:
+        res.images_dropped += 1
+        return
+    size = len(png) * 3 // 4 if isinstance(png, str) else len(png)
+    if size > MAX_PNG_BYTES:
+        res.notes.append(f"[image dropped: PNG larger than {MAX_PNG_BYTES // 1_000_000} MB]")
+        return
+    img = _decode_png(png)
+    if img is None:
+        res.notes.append("[image dropped: not a decodable PNG]")
+    else:
+        res.images.append(img)
+
+
 def _decode_png(data) -> np.ndarray | None:
     try:
         raw = base64.b64decode(data) if isinstance(data, str) else bytes(data)
-    except ValueError:
+    except (ValueError, TypeError):
         return None
     bgr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     return None if bgr is None else cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)

@@ -162,7 +162,7 @@ def test_stop_during_move_returns_stopped(tmp_path):
         with httpx.Client(base_url=base, timeout=10) as operator:  # second client
             assert operator.get("/health").json()["moving"] is True
             stop = operator.post("/stop", headers={"X-Orah-Client": "cli"})
-            assert stop.json() == {"ok": True}
+            assert stop.json() == {"ok": True, "stop_id": 1, "already_latched": False}
         t.join(5)
         elapsed = time.monotonic() - t0
         assert not t.is_alive()
@@ -179,12 +179,12 @@ def test_stop_during_move_returns_stopped(tmp_path):
 
 def test_stop_latches_until_resume(daemon_client):
     c = daemon_client
-    assert c.post("/stop").json() == {"ok": True}
+    assert c.post("/stop").json() == {"ok": True, "stop_id": 1, "already_latched": False}
     s = c.get("/state").json()
     assert s["stop_latched"] is True and "resume" in s["stop_reason"]
     r = c.post("/move/joints", json={"joints": NEAR}).json()
     assert r["status"] == "stopped" and "latched" in r["reason"]
-    assert c.post("/resume").json() == {"ok": True}
+    assert c.post("/resume").json() == {"ok": True, "resumed": True}
     assert c.get("/state").json()["stop_latched"] is False
     assert c.post("/move/joints", json={"joints": NEAR}).json()["status"] == "done"
 
@@ -478,7 +478,7 @@ def test_stop_with_bad_run_header_still_halts(tmp_path, header):
         t = _start_move(base, box)
         assert arm.first_write.wait(5)
         r = httpx.post(base + "/stop", headers={"X-Orah-Run": header}, timeout=10)
-        assert r.status_code == 200 and r.json() == {"ok": True}
+        assert r.status_code == 200 and r.json()["ok"] is True
         _assert_halted(arm, t, box, t0)
     # the stop is still on record, in the session log, with the bad id named
     stops = [e["payload"] for e in _session_events_at(tmp_path) if e["payload"].get("path") == "/stop"]
@@ -645,3 +645,33 @@ def test_shutdown_waits_briefly_for_a_grab_before_closing(tmp_path, grab_s):
 
 def test_health_exposes_heartbeat_timeout(daemon_client):
     assert daemon_client.get("/health").json()["heartbeat_timeout_s"] == 5.0
+
+
+# ---- latch epoch (R28) ------------------------------------------------------------------------
+
+
+def test_stop_reports_epoch_and_latcher(daemon_client):
+    c = daemon_client
+    a = c.post("/stop", headers={"X-Orah-Client": "code-session"}).json()
+    b = c.post("/stop", headers={"X-Orah-Client": "cli"}).json()
+    assert a["already_latched"] is False and b["already_latched"] is True
+    assert b["stop_id"] == a["stop_id"] + 1
+    assert c.get("/state").json()["latched_by"] == "cli"
+
+
+def test_resume_with_stale_stop_id_refused(daemon_client):
+    c = daemon_client
+    own = c.post("/stop", headers={"X-Orah-Client": "code-session"}).json()["stop_id"]
+    c.post("/relax", headers={"X-Orah-Client": "cli"})
+    r = c.post("/resume", json={"stop_id": own}).json()
+    assert r == {"ok": False, "resumed": False, "latched_by": "cli"}
+    s = c.get("/state").json()
+    assert s["stop_latched"] is True and s["torque"] is False
+
+
+def test_resume_with_current_stop_id_clears(daemon_client):
+    c = daemon_client
+    own = c.post("/stop", headers={"X-Orah-Client": "code-session"}).json()["stop_id"]
+    assert c.post("/resume", json={"stop_id": own}).json() == {"ok": True, "resumed": True}
+    s = c.get("/state").json()
+    assert s["stop_latched"] is False and s["latched_by"] is None

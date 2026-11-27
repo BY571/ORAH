@@ -86,6 +86,10 @@ class VerdictReq(_Body):
     verdict: dict
 
 
+class ResumeReq(_Body):
+    stop_id: int | None = None
+
+
 class EventReq(_Body):
     kind: str
     payload: dict = {}
@@ -233,15 +237,15 @@ def create_app(
                 _warn(f"could not log state: {exc}")
         return out
 
-    async def control(action, ctx: Ctx) -> dict:
-        """Run `action` and then log it, on the dedicated control executor."""
+    async def control(action, ctx: Ctx):
+        """Run `action` and then log it, on the dedicated control executor; returns its result."""
 
-        def act_then_log() -> None:
-            action()
+        def act_then_log():
+            out = action()
             best_effort("request", ctx.request, ctx.run_id)
+            return out
 
-        await asyncio.get_running_loop().run_in_executor(control_pool, act_then_log)
-        return OK
+        return await asyncio.get_running_loop().run_in_executor(control_pool, act_then_log)
 
     # ---- status ------------------------------------------------------------------------
 
@@ -285,15 +289,26 @@ def create_app(
 
     @app.post("/stop")
     async def stop(ctx: RunCtx) -> dict:
-        return await control(ctl.stop, ctx)
+        stop_id, already = await control(lambda: ctl.stop(ctx.client), ctx)
+        return {**OK, "stop_id": stop_id, "already_latched": already}
 
     @app.post("/resume")
-    async def resume(ctx: RunCtx) -> dict:
-        return await control(ctl.resume, ctx)
+    async def resume(ctx: RunCtx, req: ResumeReq | None = None) -> dict:
+        """Without `stop_id`: the operator's unconditional resume. With it: clear only the
+        latch set by that stop; a later stop, relax or watchdog trip keeps it (R28)."""
+        stop_id = req.stop_id if req is not None else None
+
+        def act():
+            if ctl.resume(stop_id):
+                return {**OK, "resumed": True}
+            return {"ok": False, "resumed": False, "latched_by": ctl.latched_by}
+
+        return await control(act, ctx)
 
     @app.post("/relax")
     async def relax(ctx: RunCtx) -> dict:
-        return await control(ctl.relax, ctx)
+        await control(lambda: ctl.relax(ctx.client), ctx)
+        return OK
 
     @app.post("/heartbeat")
     async def heartbeat() -> dict:  # not logged (R24): it is called several times a second

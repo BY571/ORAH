@@ -12,6 +12,9 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
   move has returned.
 - `stop()` latches: until `resume()`, every move returns `stopped` without planning or
   writing. A stop can therefore not be lost in the window where a move is starting.
+- Latch epoch: every stop, relax and watchdog trip increments it and records who latched.
+  `resume(stop_id)` clears only while the epoch is still `stop_id`, so a client resuming its
+  own automatic stop never clears a later operator stop; `resume()` clears unconditionally.
 - The watchdog only runs while moving; the heartbeat clock restarts when a move starts. A
   watchdog trip holds and latches the stop like `stop()` does.
 - From a start outside the envelope only recovery paths are allowed (see
@@ -94,6 +97,8 @@ class MotionController:
         self._moving = False
         self._halted = False  # stop latch, cleared only by resume()
         self._latch_reason = LATCHED
+        self._latch_epoch = 0  # incremented by every stop, relax and watchdog trip
+        self._latched_by: str | None = None
         self._relaxing = False
         self._last_beat = time.monotonic()
         with self._io:  # connect leaves torque on (R16); make it explicit and known
@@ -145,25 +150,55 @@ class MotionController:
 
     # ---- stop, relax, heartbeat, state --------------------------------------------------
 
-    def stop(self) -> None:
+    def _latch(self, by: str | None, reason: str = LATCHED) -> tuple[int, bool]:
+        """Set the latch and bump the epoch; caller holds `_state`."""
+        already = self._halted
+        self._halted = True
+        self._latch_reason = reason
+        self._latch_epoch += 1
+        self._latched_by = by
+        return self._latch_epoch, already
+
+    def stop(self, by: str | None = None) -> tuple[int, bool]:
         """Latch the stop and halt the running move (it returns `stopped` and holds).
 
-        Waits up to STOP_WAIT_S for the move to halt; if a backend call hangs it returns
-        anyway, with the latch set. Idle, it only sets the latch; torque is not changed.
+        Returns `(stop_id, already_latched)`: the new latch epoch, and whether the latch was
+        set before this call. Waits up to STOP_WAIT_S for the move to halt; if a backend call
+        hangs it returns anyway, with the latch set. Idle, it only sets the latch; torque is
+        not changed.
         """
         with self._state:
-            self._halted = True
-            self._latch_reason = LATCHED
+            out = self._latch(by)
+            if self._moving:
+                self._stop.set()
+        self._idle.wait(STOP_WAIT_S)
+        return out
+
+    def _halt_running(self) -> None:
+        with self._state:
             if self._moving:
                 self._stop.set()
         self._idle.wait(STOP_WAIT_S)
 
-    def resume(self) -> None:
-        """Clear the stop latch so moves are accepted again."""
-        with self._state:
-            self._halted = False
+    def resume(self, stop_id: int | None = None) -> bool:
+        """Clear the stop latch so moves are accepted again.
 
-    def relax(self) -> None:
+        With `stop_id`, clear only if no stop, relax or watchdog trip happened since that
+        stop; returns False (latch kept) otherwise. Without it, clear unconditionally.
+        """
+        with self._state:
+            if stop_id is not None and self._halted and stop_id != self._latch_epoch:
+                return False
+            self._halted = False
+            self._latched_by = None
+            return True
+
+    @property
+    def latched_by(self) -> str | None:
+        with self._state:
+            return self._latched_by if self._halted else None
+
+    def relax(self, by: str | None = None) -> None:
         """Latch, stop, then disable torque.
 
         Blocks until it holds the move slot (re-signalling stop meanwhile), so no move can run
@@ -171,11 +206,10 @@ class MotionController:
         backend lock. A move halted by relax does not re-enable torque. The latch stays set.
         """
         with self._state:
-            self._halted = True
-            self._latch_reason = LATCHED
+            self._latch(by)
             self._relaxing = True
         try:
-            self.stop()
+            self._halt_running()
             while not self._slot.acquire(timeout=self.tick_s):
                 with self._state:
                     if self._moving:
@@ -211,6 +245,7 @@ class MotionController:
         with self._state:
             moving, torque, halted = self._moving, self._torque, self._halted
             reason = self._latch_reason if halted else None
+            latched_by = self._latched_by if halted else None
         return {
             "joints": joints,
             "ee_pose": {"xyz": list(pose.xyz), "rpy": list(pose.rpy) if pose.rpy else None},
@@ -218,6 +253,7 @@ class MotionController:
             "torque": torque,
             "stop_latched": halted,
             "stop_reason": reason,
+            "latched_by": latched_by,
         }
 
     # ---- internals ----------------------------------------------------------------------
@@ -281,8 +317,7 @@ class MotionController:
             status = self._run(waypoints)
             if status == "watchdog":  # a lost client must not get its arm moved again
                 with self._state:
-                    self._halted = True
-                    self._latch_reason = LATCHED_WATCHDOG
+                    self._latch("watchdog", LATCHED_WATCHDOG)
             return MoveResult(status, _REASONS[status], self._read())
         finally:
             with self._state:

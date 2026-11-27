@@ -23,8 +23,8 @@ def make_session(live_daemon, data_dir):
     url, _ = live_daemon
     sessions = []
 
-    def make(run_id=None, timeout_s=60.0):
-        s = CodeSession(url, run_id, timeout_s=timeout_s)
+    def make(run_id=None, timeout_s=60.0, **kw):
+        s = CodeSession(url, run_id, timeout_s=timeout_s, **kw)
         sessions.append(s)
         s.start()
         return s
@@ -240,3 +240,118 @@ def test_shutdown_leaves_no_kernel_process(live_daemon, data_dir):
             return
         time.sleep(0.05)
     pytest.fail(f"kernel process {pid} still alive after shutdown")
+
+
+# ---- review fixes: latch epoch (R28) ---------------------------------------------------------
+
+
+def test_operator_stop_after_timeout_is_not_cleared(live_daemon, session):
+    url, app = live_daemon
+    assert session.run("while True: pass", timeout_s=0.5).timed_out
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
+    assert r.stdout.strip() == "stopped"
+    assert "the operator stopped the arm; ask them to run `orah resume`" in r.error
+    assert app.state.ctl.stop_latched
+
+
+def test_operator_relax_after_timeout_keeps_torque_off(live_daemon, session):
+    url, app = live_daemon
+    assert session.run("while True: pass", timeout_s=0.5).timed_out
+    httpx.post(f"{url}/relax", headers={"X-Orah-Client": "cli"})
+    r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
+    assert r.stdout.strip() == "stopped"
+    assert app.state.ctl.state()["torque"] is False
+    assert app.state.arm.read_joints()["shoulder_pan"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_timeout_while_operator_latched_does_not_resume(live_daemon, session):
+    url, app = live_daemon
+    httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
+    assert session.run("while True: pass", timeout_s=0.5).timed_out
+    r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
+    assert r.stdout.strip() == "stopped"
+    assert app.state.ctl.stop_latched
+
+
+# ---- review fixes: output caps (R29) -----------------------------------------------------------
+
+
+def test_stdout_is_capped_keeping_head_and_tail(session):
+    r = session.run("print('H' + 'x' * 200_000 + 'T')")
+    assert len(r.stdout) < 51_000
+    assert r.stdout.startswith("H") and r.stdout.rstrip().endswith("T")
+    assert "chars truncated]" in r.stdout
+
+
+def test_error_is_capped_keeping_head_and_tail(session):
+    r = session.run("raise ValueError('H' + 'x' * 100_000 + 'T')")
+    assert len(r.error) < 21_000
+    assert "Traceback" in r.error[:2000] or "ValueError" in r.error[:2000]
+    assert r.error.rstrip().endswith("T")
+    assert "chars truncated]" in r.error
+
+
+def test_at_most_eight_images_per_cell(session):
+    r = session.run("for i in range(11): show(np.full((4, 4, 3), i, np.uint8))")
+    assert len(r.images) == 8
+    assert int(r.images[-1][0, 0, 0]) == 7
+    assert "3 images dropped" in r.stdout
+
+
+def test_oversized_png_is_dropped_before_decoding(session):
+    r = session.run(
+        "show(np.random.default_rng(0).integers(0, 256, (1800, 1800, 3), dtype=np.uint8))"
+    )
+    assert r.images == []
+    assert "larger than 5 MB" in r.stdout
+
+
+# ---- review fixes: workdir and env (R30) -------------------------------------------------------
+
+
+def test_kernel_cwd_is_the_scratch_workdir(live_daemon, make_session, data_dir):
+    url, _ = live_daemon
+    run_id = httpx.post(f"{url}/runs", json={"task": "t", "agent": "a", "client": "c"}).json()[
+        "run_id"
+    ]
+    s = make_session(run_id=run_id)
+    assert s.workdir == data_dir / "scratch" / run_id and s.workdir.is_dir()
+    assert s.run("import os; print(os.getcwd())").stdout.strip() == str(s.workdir)
+    anon = make_session()
+    assert anon.workdir.parent == data_dir / "scratch"
+    assert anon.workdir.name.startswith("session-") and anon.workdir.is_dir()
+
+
+def test_secrets_are_dropped_from_kernel_env(make_session, monkeypatch, tmp_path):
+    import yaml
+    from conftest import daemon_config
+
+    cfg = daemon_config().model_dump(mode="json")
+    cfg["agents"]["a"]["key_env"] = "WEIRDNAME"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    monkeypatch.setenv("ORAH_CONFIG", str(path))
+    names = ["WEIRDNAME", "FOO_API_KEY", "GH_TOKEN", "MY_SECRET", "DB_PASSWORD", "CUSTOM",
+             "HARMLESS"]
+    for n in names:
+        monkeypatch.setenv(n, "x")
+    s = make_session(drop_env={"CUSTOM"})
+    r = s.run(f"import os; print([n for n in {names!r} if n in os.environ])")
+    assert r.stdout.strip() == "['HARMLESS']"
+
+
+# ---- review fixes: minors ----------------------------------------------------------------------
+
+
+def test_library_refresh_failure_is_reported(data_dir, session):
+    session.run("import importlib; importlib.invalidate_caches = None")
+    Library(data_dir / "library").save_skill("one", "def one():\n    return 1\n", "1", [], None)
+    r = session.run("print('after')")
+    assert r.stdout.strip() == "after"
+    assert r.error is not None and "skill library refresh failed" in r.error
+
+
+def test_timeout_reports_the_interrupted_line(session):
+    r = session.run("n = 0\nwhile True:\n    n += 1", timeout_s=0.5)
+    assert r.timed_out and "n += 1" in r.error
