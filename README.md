@@ -212,7 +212,7 @@ Capped, never rejected: joint speed (`max_joint_speed_dps`) and gripper tip spee
 
 **`cameras`**: a map of names to cameras. The names are what the agent sees (the setup wizard uses `wrist` and `overview`). Each has `backend` (`opencv` or `fake`), `device` (use `/dev/v4l/by-id/...`, which survives replugging), `width`, `height`, `fps` (defaults 640, 480, 30), `rotation` (0, 90, 180 or -90) and `fourcc` (default `MJPG`).
 
-**`compute`**: other machines you own, such as a Jetson or an eGPU box. Each has `kind` (`jetson`, `egpu`, `local_gpu` or `remote_server`), `reach` (how to get there, for example `ssh gym1`), `use` (a list of `inference` and/or `training`) and a `description`. Compute is declared and shown to the agent (its `list_compute` tool and its prompt), but dispatching jobs to it is not supported yet.
+**`compute`**: other machines you own, such as a Jetson or an eGPU box. Each has `kind` (`jetson`, `egpu`, `local_gpu` or `remote_server`), `reach` (how to get there, for example `ssh my-jetson`), `use` (a list of `inference` and/or `training`) and a `description`. Compute is declared and shown to the agent (its `list_compute` tool and its prompt), but dispatching jobs to it is not supported yet.
 
 **`daemon`**: `host` (default `127.0.0.1`), `port` (default 8765) and `heartbeat_timeout_s` (default 1.0).
 

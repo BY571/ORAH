@@ -21,8 +21,8 @@ def test_example_config_loads():
     cfg = load_config(EXAMPLE)
     assert cfg.default_agent in cfg.agents
     assert set(cfg.cameras) == {"wrist", "overview"}
-    assert list(cfg.compute) == ["gym1"]
-    assert cfg.compute["gym1"].use == ["inference"]
+    assert list(cfg.compute) == ["my-jetson"]
+    assert cfg.compute["my-jetson"].use == ["inference"]
 
 
 def test_unknown_default_agent_errors(tmp_path):
@@ -83,3 +83,10 @@ def test_tests_never_touch_the_user_config_data_or_daemon():
     url = urlsplit(os.environ["ORAH_URL"])
     with socket.socket() as s:
         assert s.connect_ex((url.hostname, url.port)) != 0  # nothing listens there
+
+
+def test_non_utf8_config_is_a_config_error(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_bytes(b"agents: \xff\xfe\x00 broken")
+    with pytest.raises(ConfigError, match="config.yaml"):
+        load_config(p)

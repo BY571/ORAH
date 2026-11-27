@@ -42,9 +42,9 @@ cameras:
     device: /dev/v4l/by-id/<your-overview-camera>
 
 compute:
-  gym1:
+  my-jetson:
     kind: jetson
-    reach: "ssh gym1"
+    reach: "ssh my-jetson"
     use: [inference]
     description: "Jetson Orin, 8GB"
 

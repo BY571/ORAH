@@ -11,6 +11,7 @@ dependencies = [
     "uvicorn",
     "httpx",
     "pydantic>=2",
+    "pyserial>=3.5",
     "pyyaml",
     "platformdirs",
     "typer",
@@ -19,7 +20,7 @@ dependencies = [
     "ipykernel",
     "anthropic",
     "openai",
-    "mcp>=2",
+    "mcp>=2,<3",
 ]
 
 [project.scripts]
