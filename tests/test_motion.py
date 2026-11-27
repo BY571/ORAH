@@ -119,8 +119,9 @@ def test_speed_scale_slows_and_is_clamped(kin):
         arm, ctl = _make(kin)
         assert ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale).status == "done"
         counts[scale] = len(arm.history)
-    assert counts[0.5] == 2 * counts[1.0]
-    assert counts[0.05] == 20 * counts[1.0]  # the minimum is honoured
+    # the tip cap also scales, so counts are proportional up to rounding
+    assert counts[0.5] == pytest.approx(2 * counts[1.0], abs=2)
+    assert counts[0.05] == pytest.approx(20 * counts[1.0], abs=20)  # the minimum is honoured
     assert counts[7.0] == counts[1.0]  # clamped to 1
 
 
@@ -465,7 +466,8 @@ REST = {**HOME, "shoulder_lift": -100.0, "elbow_flex": 100.0, "wrist_flex": 60.0
 
 
 def test_home_from_old_rest_pose(kin):
-    arm, ctl = _make(kin, initial=REST)
+    # tip cap loosened so the test stays about the joint cap and finishes inside the watchdog
+    arm, ctl = _make(kin, initial=REST, max_ee_speed_mps=1.0)
     assert ctl.envelope.violation(REST)[0] > 0  # elbow 100 is past the URDF limit 96.8
     res = ctl.home()
     assert res.status == "done", res.reason
@@ -611,3 +613,12 @@ def test_stop_on_top_of_a_latch_is_not_resumable(kin):
     assert ctl.resume(piggy) is False  # a later stop cannot launder the operator's latch
     assert ctl.stop_latched and ctl.state()["latched_by"] == "code"
     assert ctl.resume() is True
+
+
+def test_speed_scale_scales_tip_cap_too(kin):
+    counts = {}
+    for scale in (1.0, 0.5):
+        arm, ctl = _make(kin, max_ee_speed_mps=0.02)  # tip cap binds
+        assert ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale).status == "done"
+        counts[scale] = len(arm.history)
+    assert counts[0.5] == pytest.approx(2 * counts[1.0], abs=2)

@@ -320,7 +320,8 @@ class MotionController:
                 if self.envelope.violation(current)[0] > 0:  # recovery: slow
                     scale = min(scale, RECOVERY_SPEED_SCALE)
                 waypoints = self.envelope.plan(
-                    current, goal, self.cfg.max_joint_speed_dps * scale, tick_s=self.tick_s
+                    current, goal, self.cfg.max_joint_speed_dps * scale,
+                    tick_s=self.tick_s, ee_speed_scale=scale,
                 )
                 self.envelope.check_path(waypoints, start=current)
             except (_Reject, SafetyViolation) as exc:

@@ -320,3 +320,12 @@ def test_plan_tip_cap_ends_at_goal(kin):
     wps = _env(kin, max_ee_speed_mps=0.05).plan(HOME, goal, 60.0, tick_s=0.02)
     assert wps[-1] == goal
     assert wps[0] != HOME
+
+
+def test_plan_ee_speed_scale_scales_tip_cap(kin):
+    goal = {**HOME, "shoulder_pan": 90.0}
+    env = _env(kin, max_ee_speed_mps=0.05)
+    full = env.plan(HOME, goal, 60.0, tick_s=0.02)
+    half = env.plan(HOME, goal, 60.0, tick_s=0.02, ee_speed_scale=0.5)
+    assert len(half) == pytest.approx(2 * len(full), abs=2)
+    assert max(_tip_steps(kin, HOME, half, 0.02)) <= 0.025 + 1e-9
