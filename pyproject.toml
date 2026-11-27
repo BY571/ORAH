@@ -19,7 +19,7 @@ dependencies = [
     "ipykernel",
     "anthropic",
     "openai",
-    "mcp",
+    "mcp>=2",
 ]
 
 [project.scripts]

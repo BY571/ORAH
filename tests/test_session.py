@@ -386,3 +386,59 @@ def test_kernel_stop_over_operator_latch_cannot_resume_it(live_daemon, session):
     )
     assert r.stdout.strip() == "False"
     assert app.state.ctl.stop_latched
+
+
+def test_concurrent_runs_are_serialised(session):
+    import threading
+
+    out = {}
+
+    def go(i):
+        t0 = time.monotonic()
+        out[i] = (session.run(f"import time; time.sleep(0.6); {i}"), t0, time.monotonic())
+
+    ts = [threading.Thread(target=go, args=(i,)) for i in (1, 2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert {out[i][0].stdout.strip() for i in out} == {"1", "2"}
+    spans = sorted((a, b) for _, a, b in out.values())
+    assert spans[1][1] - spans[0][0] >= 1.1  # second call waited for the first
+
+
+def test_set_run_id_restarts_kernel_in_run_workdir(session, data_dir):
+    session.run("x = 1")
+    session.set_run_id("run42")
+    assert session.run_id == "run42"
+    assert session.workdir == data_dir / "scratch" / "run42"
+    r = session.run("import os; print(os.environ['ORAH_RUN_ID'], os.getcwd(), robot.run_id)")
+    assert r.stdout.split()[0] == "run42" and r.stdout.split()[2] == "run42"
+    assert r.stdout.split()[1].endswith("run42")
+    assert "NameError" in (session.run("x").error or "")
+    session.set_run_id(None)
+    assert "ORAH_RUN_ID" not in session.run("import os; print(dict(os.environ))").stdout
+
+
+def test_set_run_id_rejects_bad_id(session):
+    with pytest.raises(ValueError):
+        session.set_run_id("../x")
+
+
+def test_kernel_stdout_goes_to_stderr_not_parent_stdout(live_daemon, data_dir):
+    import subprocess
+    import sys
+
+    url, _ = live_daemon
+    code = (
+        "from orah.session import CodeSession\n"
+        f"s = CodeSession({url!r}, None)\n"
+        "s.start()\n"
+        "s.run(\"import os; os.system('echo LEAK_Y')\")\n"
+        "s.shutdown()\n"
+    )
+    env = {**os.environ, "ORAH_DATA_DIR": str(data_dir)}
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                       timeout=60, check=False)
+    assert "LEAK_Y" not in p.stdout
+    assert "LEAK_Y" in p.stderr

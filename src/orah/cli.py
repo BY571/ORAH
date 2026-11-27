@@ -1,5 +1,7 @@
 """ORAH command line. Later tasks add commands to `app`."""
 
+import os
+import signal
 from pathlib import Path
 
 import typer
@@ -65,7 +67,7 @@ def mcp(config: Path | None = ConfigOpt) -> None:
     from orah import paths
     from orah.config import ConfigError, load_config
     from orah.library import Library
-    from orah.mcp_server import build_server, log, run_stdio
+    from orah.mcp_server import build_server, finish_run, log, run_stdio
     from orah.sdk import Cameras, Robot
     from orah.session import CodeSession
     from orah.tools import ToolContext
@@ -86,7 +88,18 @@ def mcp(config: Path | None = ConfigOpt) -> None:
         Robot(url, client="mcp"), Cameras(url, client="mcp"), session,
         Library(paths.library_dir()), cfg, None,
     )
+    def cleanup() -> None:
+        finish_run(ctx)
+        session.shutdown()
+
+    def on_sigterm(*_) -> None:
+        # raising SystemExit here would hang in asyncio's executor shutdown (a thread is
+        # blocked reading stdin), so clean up right here and exit hard
+        cleanup()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_sigterm)
     try:
         run_stdio(build_server(ctx))
     finally:
-        session.shutdown()
+        cleanup()

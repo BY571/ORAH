@@ -264,3 +264,14 @@ def test_sdk_resume_refused_for_agent_clients(live):
     assert app.state.ctl.stop_latched
     Robot(url, client="cli").resume()
     assert not app.state.ctl.stop_latched
+
+
+def test_robot_start_and_end_run(live_daemon):
+    url, app = live_daemon
+    r = Robot(url, client="mcp")
+    run_id = r.start_run("pick")
+    assert r.run_id == run_id and app.state.runs.active_run() == run_id
+    r.end_run({"solved": True, "note": "ok"})
+    assert r.run_id is None and app.state.runs.active_run() is None
+    with pytest.raises(OrahError):
+        r.end_run({"solved": True})

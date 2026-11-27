@@ -20,7 +20,6 @@ import numpy as np
 from mcp import types
 from mcp.server import Server, ServerRequestContext
 
-from orah.sdk import OrahError
 from orah.tools import Tool, ToolContext, ToolResult, build_tools
 
 __all__ = ["build_server", "run_stdio", "to_content"]
@@ -49,34 +48,55 @@ END_RUN = Tool(
 )
 
 
+MAX_SIDE = 1024
+JPEG_QUALITY = 85
+
+
 def to_content(res: ToolResult) -> list[types.TextContent | types.ImageContent]:
     out: list[types.TextContent | types.ImageContent] = [
         types.TextContent(type="text", text=res.text)]
     for _label, rgb in res.images:
         arr = np.ascontiguousarray(rgb)
-        ok, buf = cv2.imencode(".png", cv2.cvtColor(arr, cv2.COLOR_RGB2BGR))
+        scale = MAX_SIDE / max(arr.shape[:2])
+        if scale < 1:
+            size = (round(arr.shape[1] * scale), round(arr.shape[0] * scale))
+            arr = cv2.resize(arr, size, interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(arr, cv2.COLOR_RGB2BGR),
+                               [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         if not ok:
             out.append(types.TextContent(type="text", text="error: could not encode an image"))
             continue
         data = base64.b64encode(buf.tobytes()).decode("ascii")
-        out.append(types.ImageContent(type="image", data=data, mime_type="image/png"))
+        out.append(types.ImageContent(type="image", data=data, mime_type="image/jpeg"))
     return out
 
 
-def _retarget(ctx: ToolContext, run_id: str | None) -> None:
-    ctx.robot.run_id = run_id
-    ctx.cams.run_id = run_id
-    ctx.run_id = run_id
-    s = ctx.session
-    s.run_id = run_id
-    http = getattr(s, "_http", None)
-    if http is not None:  # CodeSession's own daemon calls (stop/resume, cell log)
-        if run_id:
-            http.headers["X-Orah-Run"] = run_id
-        else:
-            http.headers.pop("X-Orah-Run", None)
-    if getattr(s, "_km", True) is not None:  # fresh kernel: code in it logs to the new run
-        s.restart()
+def _clear_run(ctx: ToolContext) -> None:
+    """Forget the run everywhere; the code kernel restart is last and may fail on its own."""
+    ctx.robot.run_id = None
+    ctx.cams.run_id = None
+    ctx.run_id = None
+    ctx.session.set_run_id(None)
+
+
+def finish_run(ctx: ToolContext) -> None:
+    """On disconnect or exit with a run open: stop the arm, end the run, all best effort."""
+    run_id = ctx.run_id
+    if not run_id:
+        return
+    for what, fn in (
+        ("stop", ctx.robot.stop),
+        ("end run", lambda: ctx.robot.end_run(
+            {"solved": None, "note": "mcp client disconnected", "judge": "mcp-client"})),
+    ):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - daemon may be gone; keep going
+            log(f"orah mcp: could not {what} on exit: {exc}")
+    try:
+        _clear_run(ctx)
+    except Exception as exc:  # noqa: BLE001
+        log(f"orah mcp: {exc}")
 
 
 def build_server(ctx: ToolContext) -> Server:
@@ -89,11 +109,15 @@ def build_server(ctx: ToolContext) -> Server:
             return ToolResult(
                 f"error: run {ctx.run_id} is still open; call end_run first, then start_run")
         try:
-            run_id = ctx.robot._json("POST", "/runs", json={
-                "task": task, "agent": "mcp", "client": ctx.robot.client})["run_id"]
-            _retarget(ctx, run_id)
-        except OrahError as exc:
-            return ToolResult(f"error: {exc}")
+            st = ctx.robot.state()
+            if st.get("stop_latched"):  # R35: /runs would auto-resume; only the operator may
+                return ToolResult(
+                    f"error: the arm is stopped (by {st.get('latched_by') or 'unknown'}); "
+                    "ask the operator to run `orah resume`, then start a run")
+            run_id = ctx.robot.start_run(task, agent="mcp")
+            ctx.cams.run_id = run_id
+            ctx.run_id = run_id
+            ctx.session.set_run_id(run_id)
         except Exception as exc:  # noqa: BLE001 - tool handlers never raise
             return ToolResult(f"error: {exc}")
         return ToolResult(run_id)
@@ -107,11 +131,13 @@ def build_server(ctx: ToolContext) -> Server:
         if not run_id:
             return ToolResult("error: no open run; call start_run first")
         try:
-            ctx.robot._json("POST", f"/runs/{run_id}/end", json={
-                "verdict": {"solved": solved, "note": note, "judge": "mcp-client"}})
-            _retarget(ctx, None)
+            ctx.robot.end_run({"solved": solved, "note": note, "judge": "mcp-client"})
         except Exception as exc:  # noqa: BLE001
             return ToolResult(f"error: {exc}")
+        try:
+            _clear_run(ctx)
+        except Exception as exc:  # noqa: BLE001 - verdict is written; only the kernel failed
+            return ToolResult(f"run {run_id} ended, but the code kernel could not restart: {exc}")
         return ToolResult(f"run {run_id} ended")
 
     tools = [*build_tools(ctx), Tool(START_RUN.name, START_RUN.description, START_RUN.schema, start_run),
@@ -134,7 +160,8 @@ def build_server(ctx: ToolContext) -> Server:
         res = await anyio.to_thread.run_sync(tool.handler, dict(params.arguments or {}))
         if "cannot reach orahd" in res.text:
             res = ToolResult(DOWN, res.images)
-        return types.CallToolResult(content=to_content(res))
+        bad = res.text.startswith("error:") or res.text == DOWN
+        return types.CallToolResult(content=to_content(res), is_error=bad)
 
     return Server(
         "orah",
@@ -159,5 +186,3 @@ def run_stdio(server: Server) -> None:
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
-
-

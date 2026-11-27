@@ -29,6 +29,7 @@ import queue
 import re
 import secrets
 import sys
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -176,7 +177,10 @@ class CodeSession:
         self.timeout_s = timeout_s
         self.drop_env = set(drop_env or ())
         name = run_id or f"session-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
-        self.workdir = paths.data_dir() / "scratch" / name
+        self._default_workdir = paths.data_dir() / "scratch" / name
+        self.workdir = self._default_workdir
+        self.start_error: str | None = None  # why the kernel failed to start, if it did
+        self._lock = threading.RLock()  # serialises run / restart / set_run_id
         self._km: KernelManager | None = None
         self._kc = None
         self._seq = 0
@@ -190,14 +194,37 @@ class CodeSession:
     # ---- lifecycle ------------------------------------------------------------------------
 
     def start(self) -> None:
-        if self._km is not None:
-            raise RuntimeError("session already started")
-        self._launch()
+        with self._lock:
+            if self._km is not None:
+                raise RuntimeError("session already started")
+            try:
+                self._launch()
+            except Exception as exc:
+                self.start_error = str(exc)
+                raise
+            self.start_error = None
 
     def restart(self) -> None:
         """Fresh kernel: all variables are lost, the preloads come back."""
-        self._kill()
-        self._launch()
+        with self._lock:
+            self._kill()
+            self._launch()
+
+    def set_run_id(self, run_id: str | None) -> None:
+        """Log to `run_id` from now on: new daemon header, fresh kernel with ORAH_RUN_ID set and
+        its working directory moved to scratch/<run_id> (None goes back to the session folder)."""
+        if run_id is not None and (Path(run_id).name != run_id or run_id in (".", "..")):
+            raise ValueError(f"invalid run id: {run_id!r}")
+        with self._lock:
+            self.run_id = run_id
+            if run_id:
+                self._http.headers["X-Orah-Run"] = run_id
+                self.workdir = paths.data_dir() / "scratch" / run_id
+            else:
+                self._http.headers.pop("X-Orah-Run", None)
+                self.workdir = self._default_workdir
+            if self._km is not None:
+                self.restart()
 
     def shutdown(self) -> None:
         self._kill()
@@ -213,8 +240,13 @@ class CodeSession:
     # ---- running code ---------------------------------------------------------------------
 
     def run(self, code: str, timeout_s: float | None = None) -> ExecResult:
+        with self._lock:
+            return self._run(code, timeout_s)
+
+    def _run(self, code: str, timeout_s: float | None) -> ExecResult:
         if self._km is None:
-            raise RuntimeError("session not started")
+            why = f": the kernel failed to start ({self.start_error})" if self.start_error else ""
+            raise RuntimeError(f"session not started{why}")
         timeout = self.timeout_s if timeout_s is None else timeout_s
         notes: list[str] = []
         if self._own_stop is not None:
@@ -263,7 +295,9 @@ class CodeSession:
         env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
         km = KernelManager(kernel_name="orah", kernel_spec_manager=_SpecManager())
         self.workdir.mkdir(parents=True, exist_ok=True)
-        km.start_kernel(env=env, cwd=str(self.workdir))
+        # R34: the kernel's stdout/stderr go to our stderr (fd 2), never fd 1, which may be a
+        # protocol stream (`orah mcp`); code like os.system('echo x') would corrupt it.
+        km.start_kernel(env=env, cwd=str(self.workdir), stdout=2, stderr=2)
         self._km = km
         try:
             kc = km.blocking_client()
