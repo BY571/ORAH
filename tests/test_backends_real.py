@@ -118,6 +118,12 @@ def test_config_passed_to_lerobot(so):
     assert (c.port, c.id, c.use_degrees, c.cameras) == ("/dev/ttyFAKE", "r1", True, {})
 
 
+def test_disconnect_leaves_torque_on_so_the_arm_holds(so):
+    # lerobot defaults disable_torque_on_disconnect=True, which drops the arm on daemon exit
+    make_arm()
+    assert so.last.config.disable_torque_on_disconnect is False
+
+
 def test_connect_without_calibrating_and_key_mapping(so):
     arm = make_arm()
     arm.connect()

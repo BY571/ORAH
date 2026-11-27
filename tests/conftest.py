@@ -52,7 +52,7 @@ def daemon_factory(tmp_path):
         app = create_app(
             daemon_config(), arm=arm, cameras=cameras, runs_dir=tmp_path / "runs", tick_s=tick_s
         )
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1:8765")
         client.__enter__()
         clients.append(client)
         return client

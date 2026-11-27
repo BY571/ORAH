@@ -20,6 +20,7 @@ class LeRobotArm:
             calibration_dir=cfg.calibration_dir,
             use_degrees=True,
             cameras={},
+            disable_torque_on_disconnect=False,  # orahd exit must leave the arm holding (R23)
         )
         self._robot = SOFollower(rcfg)
 

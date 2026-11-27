@@ -265,9 +265,11 @@ def test_requests_logged_with_run_header(daemon_client):
     c.get("/state", headers=h)
     evs = _events(_run_dir(c, run_id) / "events.jsonl")
     reqs = [e["payload"] for e in evs if e["kind"] == "request"]
-    assert [(r["method"], r["path"]) for r in reqs] == [("POST", "/move/joints"), ("GET", "/state")]
-    assert all(r["client"] == "sdk" for r in reqs)
-    assert reqs[0]["body"] == {"joints": NEAR}
+    assert [(r["method"], r["path"]) for r in reqs] == [
+        ("POST", "/runs"), ("POST", "/move/joints"), ("GET", "/state")
+    ]  # the run start is logged inside the new run
+    assert all(r["client"] == "sdk" for r in reqs[1:])
+    assert reqs[1]["body"] == {"joints": NEAR}
     moves = [e["payload"] for e in evs if e["kind"] == "move"]
     assert moves[0]["result"]["status"] == "done"
     assert not any(e["payload"].get("path") == "/move/joints" for e in _session_events(c))
@@ -307,7 +309,8 @@ def test_events_endpoint(daemon_client):
     )
     assert r.json() == {"ok": True}
     evs = _events(_run_dir(c, run_id) / "events.jsonl")
-    assert {"src": "print(1)"} in [e["payload"] for e in evs if e["kind"] == "code"]
+    assert {"src": "print(1)"} in [e["payload"] for e in evs if e["kind"] == "client.code"]
+    assert not any(e["kind"] == "code" for e in evs)  # clients cannot forge daemon kinds
 
 
 def test_run_end_and_verdict(daemon_client):
@@ -369,6 +372,7 @@ def test_orahd_serves_then_stops_and_disconnects(tmp_path, monkeypatch):
     state = seen["app"].state
     assert state.arm.connected is False
     assert state.ctl.stop_latched is True  # shutdown stopped (and holds) before disconnect
+    assert state.arm.torque is True  # shutdown never relaxes the arm
     assert state.runs.runs_dir == tmp_path / "data" / "runs"
 
 
@@ -433,4 +437,207 @@ def test_orahd_process_signal_shuts_down_cleanly(tmp_path, sig):
     err = proc.stderr.read()
     assert code == 0, err
     assert "Traceback" not in err
-    assert "orahd: stopped, arm held and disconnected" in err
+    assert "orahd: stopped; the arm holds with torque on; disconnected" in err
+
+
+
+# ---- review fix round 1 ---------------------------------------------------------------------
+
+
+def _moving_server(tmp_path):
+    arm = SignalArm(initial=DAEMON_HOME)
+    arm.connect()
+    app = create_app(daemon_config(), arm=arm, cameras={}, runs_dir=tmp_path, tick_s=0.005)
+    return arm, app
+
+
+def _start_move(base, box):
+    def agent():
+        with httpx.Client(base_url=base, timeout=10) as c:
+            box["move"] = c.post("/move/joints", json={"joints": FAR})
+
+    t = threading.Thread(target=agent, daemon=True)
+    t.start()
+    return t
+
+
+def _assert_halted(arm, t, box, t0):
+    t.join(5)
+    assert not t.is_alive()
+    assert box["move"].status_code == 200
+    assert box["move"].json()["status"] == "stopped"
+    assert time.monotonic() - t0 < 1.0  # the full move takes 1.5 s
+    assert arm.torque is True
+
+
+@pytest.mark.parametrize("header", ["20261127-120000-abcdef", "../../etc"])
+def test_stop_with_bad_run_header_still_halts(tmp_path, header):
+    arm, app = _moving_server(tmp_path)
+    with _serve(app) as base:
+        box, t0 = {}, time.monotonic()
+        t = _start_move(base, box)
+        assert arm.first_write.wait(5)
+        r = httpx.post(base + "/stop", headers={"X-Orah-Run": header}, timeout=10)
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        _assert_halted(arm, t, box, t0)
+    # the stop is still on record, in the session log, with the bad id named
+    stops = [e["payload"] for e in _session_events_at(tmp_path) if e["payload"].get("path") == "/stop"]
+    assert stops and stops[0]["bad_run_id"] == header
+
+
+def _session_events_at(runs_dir):
+    files = list((runs_dir / "session").glob("*.jsonl"))
+    return [e for f in files if not f.name.startswith("state") for e in _events(f)]
+
+
+def test_stop_when_logging_fails_still_halts(tmp_path, monkeypatch, capsys):
+    arm, app = _moving_server(tmp_path)
+    with _serve(app) as base:
+        box, t0 = {}, time.monotonic()
+        t = _start_move(base, box)
+        assert arm.first_write.wait(5)
+
+        def boom(*a, **k):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(app.state.runs, "log_event", boom)
+        monkeypatch.setattr(app.state.runs, "log_state", boom)
+        r = httpx.post(base + "/stop", timeout=10)
+        assert r.status_code == 200
+        _assert_halted(arm, t, box, t0)  # the move also returns its result despite logging
+        assert set(box["move"].json()) == {"status", "reason", "final_joints"}
+    assert "No space left on device" in capsys.readouterr().err
+
+
+def test_move_returns_result_when_logging_fails(daemon_client, monkeypatch):
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(daemon_client.app.state.runs, "log_event", boom)
+    monkeypatch.setattr(daemon_client.app.state.runs, "log_state", boom)
+    r = daemon_client.post("/move/joints", json={"joints": NEAR})
+    assert r.status_code == 200 and r.json()["status"] == "done"
+
+
+@pytest.mark.parametrize("path", ["/relax", "/resume"])
+def test_control_with_bad_run_header_still_acts(daemon_client, path):
+    c = daemon_client
+    c.post("/stop")
+    r = c.post(path, headers={"X-Orah-Run": "bogus"})
+    assert r.status_code == 200
+    s = c.get("/state").json()
+    if path == "/relax":
+        assert s["torque"] is False
+    else:
+        assert s["stop_latched"] is False
+
+
+def test_heartbeat_is_not_logged(daemon_client):
+    c = daemon_client
+    run_id = _start_run(c)
+    for _ in range(3):
+        assert c.post("/heartbeat", headers={"X-Orah-Run": run_id}).json() == {"ok": True}
+    c.post("/heartbeat")
+    evs = _events(_run_dir(c, run_id) / "events.jsonl") + _session_events(c)
+    assert not any("heartbeat" in json.dumps(e) for e in evs)
+
+
+def test_stop_is_not_starved_by_a_full_threadpool(tmp_path):
+    import anyio.to_thread
+
+    arm, app = _moving_server(tmp_path)
+
+    @app.post("/_test/limit_threads")
+    async def _limit():  # one worker thread: the running move takes it
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+        return {}
+
+    with _serve(app) as base:
+        httpx.post(base + "/_test/limit_threads")
+        box, t0 = {}, time.monotonic()
+        t = _start_move(base, box)
+        assert arm.first_write.wait(5)
+        r = httpx.post(base + "/stop", timeout=10)
+        assert r.status_code == 200
+        _assert_halted(arm, t, box, t0)
+        httpx.post(base + "/resume", timeout=10)
+        r = httpx.post(base + "/relax", timeout=10)  # relax must also get through
+        assert r.status_code == 200 and arm.torque is False
+
+
+@pytest.mark.parametrize("path", ["/relax", "/home", "/stop", "/move/joints"])
+def test_cross_origin_request_is_403_and_does_nothing(daemon_client, path):
+    c = daemon_client
+    arm = c.app.state.arm
+    before = len(arm.history)
+    h = {"Origin": "https://evil.example", "Content-Type": "text/plain"}
+    r = c.post(path, headers=h, content='{"joints": {"shoulder_pan": 5}}')
+    assert r.status_code == 403
+    assert "Origin" in r.json()["detail"]
+    s = c.get("/state").json()
+    assert s["torque"] is True and s["stop_latched"] is False
+    assert len(arm.history) == before
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "127.0.0.1.evil.example"])
+def test_foreign_host_header_is_403(daemon_client, host):
+    r = daemon_client.post("/relax", headers={"Host": host})
+    assert r.status_code == 403
+    assert "Host" in r.json()["detail"]
+    assert daemon_client.app.state.arm.torque is True
+
+
+@pytest.mark.parametrize("host", ["localhost", "localhost:8765", "127.0.0.1:1", "[::1]:8765"])
+def test_loopback_host_headers_allowed(daemon_client, host):
+    assert daemon_client.get("/health", headers={"Host": host}).status_code == 200
+
+
+def test_foreign_host_allowed_when_bound_to_a_non_loopback_address(tmp_path):
+    from fastapi.testclient import TestClient
+
+    arm = FakeArm(initial=DAEMON_HOME)
+    arm.connect()
+    app = create_app(daemon_config(), arm=arm, cameras={}, runs_dir=tmp_path, bind_host="0.0.0.0")
+    with TestClient(app, base_url="http://robot.tailnet:8765") as c:
+        assert c.get("/health").status_code == 200
+        assert c.get("/health", headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+@pytest.mark.parametrize("grab_s", [0.3, 10.0], ids=["slow", "stuck"])
+def test_shutdown_waits_briefly_for_a_grab_before_closing(tmp_path, grab_s):
+    class SlowCamera(FakeCamera):
+        def __init__(self, name):
+            super().__init__(name)
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.closed_while_grabbing = False
+
+        def grab(self):
+            self.entered.set()
+            self.release.wait(grab_s)
+            self.release.set()
+            return super().grab()
+
+        def close(self):
+            if not self.release.is_set():
+                self.closed_while_grabbing = True
+            super().close()
+
+    arm = FakeArm(initial=DAEMON_HOME)
+    arm.connect()
+    cam = SlowCamera("wrist")
+    app = create_app(daemon_config(), arm=arm, cameras={"wrist": cam}, runs_dir=tmp_path)
+    with _serve(app) as base:
+        t = threading.Thread(target=lambda: httpx.get(base + "/cameras/wrist/frame", timeout=15))
+        t.start()
+        assert cam.entered.wait(5)
+        t0 = time.monotonic()
+        app.state.shutdown()
+        took = time.monotonic() - t0
+        assert arm.connected is False and arm.torque is True
+        if grab_s < 1:
+            assert cam.closed_while_grabbing is False  # waited for the grab to finish
+        else:
+            assert took < 3.0  # a stuck driver cannot hang shutdown
+        cam.release.set()
+        t.join(10)

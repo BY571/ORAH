@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         sys.exit(2)
     try:
-        app = create_app(cfg, arm=arm)
+        app = create_app(cfg, arm=arm, bind_host=host)
     except BaseException:
         arm.disconnect()
         raise
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> None:
         serve(app, host, port)
     finally:
         app.state.shutdown()
-        print("orahd: stopped, arm held and disconnected", file=sys.stderr)
+        print("orahd: stopped; the arm holds with torque on; disconnected", file=sys.stderr)
 
 
 if __name__ == "__main__":
