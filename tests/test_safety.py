@@ -176,3 +176,82 @@ def test_example_config_home_inside_envelope(kin):
     env = Envelope(cfg, kin, {**urdf_joint_limits(), "gripper": (0.0, 100.0)})
     env.check_joints(cfg.home)
     env.check_path(env.plan(cfg.home, cfg.home, cfg.max_joint_speed_dps))
+
+
+# ---- out-of-envelope recovery (R18) ----------------------------------------------------------
+
+OUTSIDE = {**HOME, "elbow_flex": 99.0}  # 2.2 deg past the elbow limit, otherwise fine
+
+
+def test_violation_zero_inside_and_names_worst(kin):
+    env = _env(kin)
+    assert env.violation(HOME) == (0.0, "")
+    v, desc = env.violation(OUTSIDE)
+    assert v == pytest.approx(2.2 / 10)
+    assert desc == "elbow_flex 99.0 > 96.8"
+
+
+def test_violation_table_and_box_normalised(kin):
+    down = {**HOME, "wrist_flex": 60.0}  # tip points down, about 14 cm below the wrist
+    pts = kin.fk_points(down)
+    tip_z = pts["gripper_tip"][2]
+    assert min(pts["elbow"][2], pts["wrist"][2]) > tip_z + 0.05  # only the tip can violate
+    v, desc = _env(kin, table_z=tip_z).violation(down)  # tip 1 cm (the margin) below its limit
+    assert v == pytest.approx(1.0, abs=1e-6)
+    assert desc.startswith("gripper_tip z")
+    tip_x = kin.fk(HOME).xyz[0]
+    box = {"x": (-0.5, tip_x - 0.02), "y": (-0.5, 0.5), "z": (-0.5, 0.5)}
+    v, desc = _env(kin, workspace=box).violation(HOME)
+    assert v == pytest.approx(2.0, abs=1e-6)
+    assert desc.startswith("gripper_tip x")
+
+
+def test_strict_rule_kept_when_start_inside(kin):
+    env = _env(kin)
+    goal = {**HOME, "shoulder_lift": 60.0, "elbow_flex": 60.0, "wrist_flex": 40.0}
+    with pytest.raises(SafetyViolation, match="table"):
+        env.check_path(env.plan(HOME, goal, 60.0), start=HOME)
+
+
+def test_recovery_path_improving_into_envelope_allowed(kin):
+    env = _env(kin)
+    wps = env.plan(OUTSIDE, HOME, 60.0)
+    with pytest.raises(SafetyViolation):
+        env.check_path(wps[:1])  # the strict rule alone rejects the first waypoint
+    env.check_path(wps, start=OUTSIDE)
+
+
+def test_recovery_path_not_reaching_envelope_rejected(kin):
+    env = _env(kin)
+    goal = {**OUTSIDE, "elbow_flex": 98.0}
+    with pytest.raises(SafetyViolation, match="outside the safe envelope") as ei:
+        env.check_path(env.plan(OUTSIDE, goal, 60.0), start=OUTSIDE)
+    assert "elbow_flex 99.0 > 96.8" in ei.value.reason
+    assert "home()" in ei.value.reason
+
+
+def test_recovery_path_getting_worse_midway_rejected(kin):
+    env = _env(kin)
+    start = {**HOME, "shoulder_lift": -100.0, "elbow_flex": 99.0}
+    goal = {**HOME, "shoulder_lift": 90.0, "elbow_flex": 90.0}
+    wps = env.plan(start, goal, 60.0)
+    vs = [env.violation(w)[0] for w in wps]
+    assert vs[-1] == 0.0 and max(vs) > env.violation(start)[0]  # ends inside, worse midway
+    with pytest.raises(SafetyViolation, match="outside the safe envelope"):
+        env.check_path(wps, start=start)
+
+
+def test_recovery_leaving_envelope_again_rejected(kin):
+    env = _env(kin)
+    inside = {**HOME, "elbow_flex": 96.0}
+    wps = [inside, OUTSIDE]  # reaches 0, then violates again although never above the start
+    with pytest.raises(SafetyViolation):
+        env.check_path(wps, start={**HOME, "elbow_flex": 99.5})
+
+
+def test_gripper_only_path_allowed_from_outside(kin):
+    env = _env(kin)
+    wps = env.plan(OUTSIDE, {"gripper": 50.0}, 60.0)
+    env.check_path(wps, start=OUTSIDE)
+    with pytest.raises(SafetyViolation):
+        env.check_path(wps)  # without the start the strict rule applies

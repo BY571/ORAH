@@ -6,10 +6,16 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
 - One move slot: a second move while one runs returns `rejected` with reason "busy".
 - Every move is planned with `Envelope.plan` and fully checked with `Envelope.check_path`
   before anything is written; a rejected move writes nothing, not even torque.
-- The control loop checks the stop event and the watchdog once per tick. On either it holds:
-  it re-commands the last commanded waypoint with torque on and returns. Nothing writes to
-  the arm after a move has returned.
+- The control loop checks the stop event and the watchdog once per tick. On either it holds
+  where it stopped: torque on, the last commanded waypoint re-commanded (the real backend
+  turns that into its present position), then it returns. Nothing writes to the arm after a
+  move has returned.
+- `stop()` latches: until `resume()`, every move returns `stopped` without planning or
+  writing. A stop can therefore not be lost in the window where a move is starting.
 - The watchdog only runs while moving; the heartbeat clock restarts when a move starts.
+- From a start outside the envelope only recovery paths are allowed (see
+  `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
+- Torque is enabled when the controller is created; only `relax()` disables it.
 """
 
 import math
@@ -22,11 +28,12 @@ from typing import Literal
 from orah.backends.base import ArmBackend
 from orah.config import RobotCfg
 from orah.kinematics import IKError, Kinematics, Pose, _rot, _rpy, urdf_joint_limits
-from orah.safety import Envelope, SafetyViolation
+from orah.safety import RECOVERY_SPEED_SCALE, Envelope, SafetyViolation
 
 MAX_DELTA_M = 0.05  # per component of a move_delta step
 MIN_SPEED_SCALE = 0.05
-STOP_WAIT_S = 2.0  # how long stop()/relax() wait for a running move to halt
+STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
+LATCHED = "stop is latched: run `orah resume` (or POST /resume) to move again"
 
 Status = Literal["done", "stopped", "rejected", "watchdog"]
 
@@ -80,8 +87,12 @@ class MotionController:
         self._idle = threading.Event()
         self._idle.set()
         self._moving = False
-        self._torque = False  # torque as last commanded by this controller
+        self._halted = False  # stop latch, cleared only by resume()
+        self._relaxing = False
         self._last_beat = time.monotonic()
+        with self._io:  # connect leaves torque on (R16); make it explicit and known
+            self.arm.set_torque(True)
+            self._torque = True
 
     # ---- moves -------------------------------------------------------------------------
 
@@ -129,26 +140,47 @@ class MotionController:
     # ---- stop, relax, heartbeat, state --------------------------------------------------
 
     def stop(self) -> None:
-        """Halt the running move (it returns `stopped` and holds); waits until it has halted.
+        """Latch the stop and halt the running move (it returns `stopped` and holds).
 
-        When idle this is a no-op: the arm already holds, or was relaxed on purpose.
+        Waits up to STOP_WAIT_S for the move to halt; if a backend call hangs it returns
+        anyway, with the latch set. Idle, it only sets the latch; torque is not changed.
         """
         with self._state:
+            self._halted = True
             if self._moving:
                 self._stop.set()
         self._idle.wait(STOP_WAIT_S)
 
+    def resume(self) -> None:
+        """Clear the stop latch so moves are accepted again."""
+        with self._state:
+            self._halted = False
+
     def relax(self) -> None:
-        """Stop, then disable torque. Takes the move slot so no move can start in between."""
-        self.stop()
-        got = self._slot.acquire(timeout=STOP_WAIT_S)
+        """Latch, stop, then disable torque.
+
+        Blocks until it holds the move slot (re-signalling stop meanwhile), so no move can run
+        or start in between; a hung backend call therefore blocks relax too, as does the
+        backend lock. A move halted by relax does not re-enable torque. The latch stays set.
+        """
+        with self._state:
+            self._halted = True
+            self._relaxing = True
         try:
-            with self._io:
-                self.arm.set_torque(False)
-                self._torque = False
-        finally:
-            if got:
+            self.stop()
+            while not self._slot.acquire(timeout=self.tick_s):
+                with self._state:
+                    if self._moving:
+                        self._stop.set()
+            try:
+                with self._io:
+                    self.arm.set_torque(False)
+                    self._torque = False
+            finally:
                 self._slot.release()
+        finally:
+            with self._state:
+                self._relaxing = False
 
     def heartbeat(self) -> None:
         with self._state:
@@ -198,21 +230,31 @@ class MotionController:
             return MoveResult("rejected", "busy", self._read())
         try:
             with self._state:
-                self._stop.clear()  # a stop issued from here on applies to this move
-                self._moving = True
-                self._idle.clear()
-                self._last_beat = time.monotonic()  # the watchdog counts from the move start
+                if self._halted:  # latched: nothing is planned or written
+                    latched = True
+                else:
+                    latched = False
+                    self._stop.clear()  # any later stop() sets _stop, since _moving is True
+                    self._moving = True
+                    self._idle.clear()
+                    self._last_beat = time.monotonic()  # the watchdog counts from here
+            if latched:
+                return MoveResult("stopped", LATCHED, self._read())
             current = self._read()
             try:
-                if not math.isfinite(speed_scale):
-                    raise _Reject(f"speed_scale must be finite, got {speed_scale}")
-                scale = min(1.0, max(MIN_SPEED_SCALE, float(speed_scale)))
+                if not (math.isfinite(speed_scale) and speed_scale >= MIN_SPEED_SCALE):
+                    raise _Reject(
+                        f"speed_scale must be within [{MIN_SPEED_SCALE}, 1], got {speed_scale}"
+                    )
+                scale = min(1.0, float(speed_scale))
                 goal = make_goal(current)
                 self._check_goal(goal, current)
+                if self.envelope.violation(current)[0] > 0:  # recovery: slow
+                    scale = min(scale, RECOVERY_SPEED_SCALE)
                 waypoints = self.envelope.plan(
                     current, goal, self.cfg.max_joint_speed_dps * scale, tick_s=self.tick_s
                 )
-                self.envelope.check_path(waypoints)
+                self.envelope.check_path(waypoints, start=current)
             except (_Reject, SafetyViolation) as exc:
                 return MoveResult("rejected", str(exc), current)
             status = self._run(waypoints)
@@ -255,16 +297,22 @@ class MotionController:
         return None
 
     def _hold(self, last: dict[str, float] | None) -> None:
-        """Re-command the last commanded waypoint with torque on (servos keep that goal)."""
+        """Hold where the arm stopped: torque on first, then re-command the last waypoint.
+
+        While relax() is running, torque is left alone (relax turns it off next).
+        """
         with self._io:
+            with self._state:
+                relaxing = self._relaxing
+            if not self._torque and not relaxing:
+                self.arm.set_torque(True)
+                self._torque = True
             if last is not None:
                 self.arm.write_joints(last)
-            self.arm.set_torque(True)
-            self._torque = True
 
 
 _REASONS: dict[str, str] = {
     "done": "",
-    "stopped": "stop requested; holding at the last commanded waypoint",
-    "watchdog": "no heartbeat while moving; holding at the last commanded waypoint",
+    "stopped": "stop requested; the arm holds where it stopped (torque on)",
+    "watchdog": "no heartbeat while moving; the arm holds where it stopped (torque on)",
 }
