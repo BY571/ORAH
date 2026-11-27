@@ -1,0 +1,6 @@
+so101.urdf
+  Source: https://github.com/TheRobotStudio/SO-ARM100/blob/141aea7bcac2744d92998e30268c413202a56f96/Simulation/SO101/so101_new_calib.urdf
+  Repository: TheRobotStudio/SO-ARM100, commit 141aea7bcac2744d92998e30268c413202a56f96
+  License: Apache License 2.0 (https://github.com/TheRobotStudio/SO-ARM100/blob/141aea7bcac2744d92998e30268c413202a56f96/LICENSE)
+  Modification: <visual> and <collision> elements (mesh references) were removed;
+  links, joints, inertials and limits are unchanged. Kinematics only.

@@ -1,0 +1,97 @@
+"""Forward and inverse kinematics for the SO-101, a thin wrapper over lerobot's placo solver.
+
+Joints are degrees, positions meters in the robot base frame (x forward, y left, z up),
+rotations roll/pitch/yaw radians (extrinsic x-y-z, i.e. R = Rz(yaw) Ry(pitch) Rx(roll)).
+The gripper joint does not move any of the tracked frames and is ignored.
+"""
+
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from lerobot.model.kinematics import RobotKinematics
+
+URDF_PATH = Path(__file__).parent / "assets" / "so101.urdf"
+
+# Frame names in so101.urdf. The elbow frame sits on the elbow_flex axis, the wrist frame on
+# the wrist_flex axis, and gripper_frame_link is the fixed tool point between the jaws.
+ELBOW_FRAME = "lower_arm_link"
+WRIST_FRAME = "wrist_link"
+TIP_FRAME = "gripper_frame_link"
+POINT_FRAMES = {"elbow": ELBOW_FRAME, "wrist": WRIST_FRAME, "gripper_tip": TIP_FRAME}
+
+ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+IK_TOLERANCE_M = 0.005
+
+
+class IKError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Pose:
+    xyz: tuple[float, float, float]
+    rpy: tuple[float, float, float] | None = None
+
+
+def _rot(rpy: tuple[float, float, float]) -> np.ndarray:
+    r, p, y = rpy
+    cr, sr, cp, sp, cy, sy = np.cos(r), np.sin(r), np.cos(p), np.sin(p), np.cos(y), np.sin(y)
+    rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]])
+    ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+    rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+    return rz @ ry @ rx
+
+
+def _rpy(m: np.ndarray) -> tuple[float, float, float]:
+    pitch = float(np.arcsin(-np.clip(m[2, 0], -1.0, 1.0)))
+    if abs(m[2, 0]) < 1 - 1e-9:
+        return float(np.arctan2(m[2, 1], m[2, 2])), pitch, float(np.arctan2(m[1, 0], m[0, 0]))
+    return float(np.arctan2(-m[1, 2], m[1, 1])), pitch, 0.0  # gimbal lock
+
+
+class Kinematics:
+    def __init__(self, urdf_path: Path | str = URDF_PATH):
+        self._k = RobotKinematics(str(urdf_path), TIP_FRAME, list(ARM_JOINTS))
+        self._lock = threading.Lock()  # placo state is shared, so calls are serialized
+
+    @staticmethod
+    def _vec(joints: dict[str, float]) -> np.ndarray:
+        return np.array([joints[n] for n in ARM_JOINTS], dtype=float)
+
+    def fk(self, joints: dict[str, float]) -> Pose:
+        with self._lock:
+            t = self._k.forward_kinematics(self._vec(joints))
+        return Pose(tuple(float(v) for v in t[:3, 3]), _rpy(t[:3, :3]))
+
+    def fk_points(self, joints: dict[str, float]) -> dict[str, np.ndarray]:
+        with self._lock:
+            self._k.forward_kinematics(self._vec(joints))
+            return {
+                name: np.array(self._k.robot.get_T_world_frame(frame)[:3, 3])
+                for name, frame in POINT_FRAMES.items()
+            }
+
+    def ik(self, target: Pose, seed: dict[str, float]) -> dict[str, float]:
+        """Joints reaching `target`; position only when `target.rpy` is None."""
+        t = np.eye(4)
+        t[:3, 3] = target.xyz
+        if target.rpy is not None:
+            t[:3, :3] = _rot(target.rpy)
+        with self._lock:
+            sol = self._k.inverse_kinematics(
+                self._vec(seed),
+                t,
+                position_weight=1.0,
+                orientation_weight=0.0 if target.rpy is None else 0.1,
+                max_iters=50,
+            )
+            reached = self._k.forward_kinematics(sol)[:3, 3]
+        err = float(np.linalg.norm(reached - np.array(target.xyz)))
+        if not np.isfinite(err) or err > IK_TOLERANCE_M:
+            raise IKError(f"target {target.xyz} unreachable: residual {err * 1000:.1f} mm")
+        out = {n: float(v) for n, v in zip(ARM_JOINTS, sol, strict=True)}
+        if "gripper" in seed:
+            out["gripper"] = seed["gripper"]
+        return out

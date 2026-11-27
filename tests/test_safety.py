@@ -1,0 +1,121 @@
+import itertools
+
+import numpy as np
+import pytest
+
+from orah.config import RobotCfg
+from orah.kinematics import Kinematics
+from orah.safety import Envelope, SafetyViolation
+
+LIMITS = {
+    "shoulder_pan": (-110.0, 110.0),
+    "shoulder_lift": (-100.0, 100.0),
+    "elbow_flex": (-96.8, 96.8),
+    "wrist_flex": (-95.0, 95.0),
+    "wrist_roll": (-157.0, 163.0),
+    "gripper": (0.0, 100.0),
+}
+HOME = {
+    "shoulder_pan": 0.0,
+    "shoulder_lift": -60.0,
+    "elbow_flex": 60.0,
+    "wrist_flex": 0.0,
+    "wrist_roll": 0.0,
+    "gripper": 0.0,
+}
+
+
+def _cfg(**over) -> RobotCfg:
+    raw = {
+        "backend": "fake",
+        "port": "x",
+        "robot_id": "t",
+        "table_z": 0.0,
+        "table_margin": 0.01,
+        "workspace": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "z": (-0.5, 0.5)},
+        "home": HOME,
+    }
+    raw.update(over)
+    return RobotCfg.model_validate(raw)
+
+
+@pytest.fixture(scope="module")
+def kin():
+    return Kinematics()
+
+
+def _env(kin, **over) -> Envelope:
+    return Envelope(_cfg(**over), kin, LIMITS)
+
+
+def _min_z(kin, j):
+    return min(p[2] for p in kin.fk_points(j).values())
+
+
+def test_plan_respects_speed(kin):
+    start = {**HOME, "shoulder_pan": 0.0}
+    goal = {**HOME, "shoulder_pan": 90.0}
+    wps = _env(kin).plan(start, goal, max_speed_dps=60.0, tick_s=0.02)
+    assert len(wps) >= 75
+    seq = [start, *wps]
+    for a, b in itertools.pairwise(seq):
+        assert max(abs(b[n] - a[n]) for n in a) <= 1.2 + 1e-6
+    assert wps[-1] == goal
+
+
+def test_safe_path_passes(kin):
+    env = _env(kin)
+    goal = {**HOME, "shoulder_lift": -30.0, "elbow_flex": 40.0}
+    env.check_path(env.plan(HOME, goal, 60.0))
+
+
+def test_path_into_table_rejected(kin):
+    goal = {**HOME, "shoulder_lift": 60.0, "elbow_flex": 60.0, "wrist_flex": 40.0}
+    assert kin.fk(goal).xyz[2] < 0.0  # the goal tip really is below the table
+    env = _env(kin)
+    wps = env.plan(HOME, goal, 60.0)
+    with pytest.raises(SafetyViolation, match="table") as ei:
+        env.check_path(wps)
+    expected = next(i for i, w in enumerate(wps) if _min_z(kin, w) < 0.01)
+    assert "table" in ei.value.reason
+    assert ei.value.waypoint_index == expected > 0
+
+
+def test_path_crossing_table_midway_rejected(kin):
+    # Both endpoints are well above the table; the straight joint line sweeps below it.
+    start = {**HOME, "shoulder_lift": -100.0, "elbow_flex": 90.0}
+    goal = {**HOME, "shoulder_lift": 90.0, "elbow_flex": 90.0}
+    assert _min_z(kin, start) > 0.05 and _min_z(kin, goal) > 0.05
+    env = _env(kin)
+    wps = env.plan(start, goal, 60.0)
+    mid = wps[len(wps) // 2]
+    assert _min_z(kin, mid) < 0.0  # verified via fk: the interpolation really dips
+    env.check_joints(start)
+    env.check_joints(goal)
+    # endpoints alone pass the safety check, the path does not
+    env.check_path([start, goal])
+    with pytest.raises(SafetyViolation, match="table") as ei:
+        env.check_path(wps)
+    assert 0 < ei.value.waypoint_index < len(wps) - 1
+
+
+def test_outside_box_rejected(kin):
+    tip_x = kin.fk(HOME).xyz[0]
+    env = _env(kin, workspace={"x": (-0.5, tip_x - 0.05), "y": (-0.5, 0.5), "z": (-0.5, 0.5)})
+    with pytest.raises(SafetyViolation, match="workspace") as ei:
+        env.check_path([HOME])
+    assert ei.value.waypoint_index == 0
+
+
+def test_joint_limit_rejected(kin):
+    env = _env(kin)
+    bad = {**HOME, "elbow_flex": 120.0}
+    with pytest.raises(SafetyViolation, match="elbow_flex"):
+        env.check_joints(bad)
+    with pytest.raises(SafetyViolation, match="elbow_flex") as ei:
+        env.check_path([HOME, bad])
+    assert ei.value.waypoint_index == 1
+
+
+def test_fk_points_are_arrays(kin):
+    assert all(isinstance(p, np.ndarray) for p in kin.fk_points(HOME).values())
