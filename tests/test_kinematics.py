@@ -1,7 +1,14 @@
 import numpy as np
 import pytest
 
-from orah.kinematics import ARM_JOINTS, IKError, Kinematics, Pose
+from orah.kinematics import (
+    ARM_JOINTS,
+    IKError,
+    Kinematics,
+    Pose,
+    fallback_pan_deg,
+    urdf_joint_limits,
+)
 
 HOME = {
     "shoulder_pan": 0.0,
@@ -70,3 +77,43 @@ def test_position_only_ik_keeps_wrist_roll(kin, target):
     sol = kin.ik(Pose(target), seed=seed)
     assert sol["wrist_roll"] == 12.0
     assert np.linalg.norm(np.array(kin.fk(sol).xyz) - target) <= 0.005
+
+
+ARM_LIMITS = {
+    "shoulder_pan": (-110.0, 110.0),
+    "shoulder_lift": (-100.0, 100.0),
+    "elbow_flex": (-96.8, 96.8),
+    "wrist_flex": (-80.0, 80.0),
+    "wrist_roll": (-157.0, 162.0),
+}
+
+
+def test_ik_limits_skip_candidate_outside_limits(kin):
+    target = kin.fk(_q([0, 0, 60, 60, 0])).xyz
+    unconstrained = kin.ik(Pose(target), seed=HOME)
+    assert unconstrained["wrist_flex"] > 80.0  # the seed candidate really violates the limit
+    sol = kin.ik(Pose(target), seed=HOME, limits=ARM_LIMITS)
+    for name, (lo, hi) in ARM_LIMITS.items():
+        assert lo <= sol[name] <= hi, name
+    assert np.linalg.norm(np.array(kin.fk(sol).xyz) - target) <= 0.005
+
+
+def test_ik_limits_no_candidate_within_raises(kin):
+    target = kin.fk(_q(CONFIGS[0])).xyz
+    kin.ik(Pose(target), seed=HOME)  # reachable without limits
+    with pytest.raises(IKError, match="limits"):
+        kin.ik(Pose(target), seed=HOME, limits={**ARM_LIMITS, "shoulder_pan": (50.0, 60.0)})
+
+
+@pytest.mark.parametrize("pan", [-60.0, -25.0, 0.0, 30.0, 75.0])
+@pytest.mark.parametrize("posture", [(-60, 60, 0), (20, 60, 20)])
+def test_fallback_pan_points_at_target(kin, pan, posture):
+    xyz = kin.fk(_q([pan, *posture, 0])).xyz
+    assert fallback_pan_deg(xyz) == pytest.approx(pan, abs=0.1)
+
+
+def test_urdf_joint_limits_in_degrees():
+    lim = urdf_joint_limits()
+    assert set(lim) == set(ARM_JOINTS)
+    assert lim["elbow_flex"] == pytest.approx((-96.83, 96.83), abs=0.01)
+    assert lim["shoulder_pan"] == pytest.approx((-110.0, 110.0), abs=0.01)

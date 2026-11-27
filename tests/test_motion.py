@@ -1,0 +1,542 @@
+import itertools
+import math
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from orah.backends.fake import FakeArm
+from orah.config import RobotCfg
+from orah.kinematics import Kinematics, Pose
+from orah.motion import MotionController, MoveResult, controller_limits
+from orah.safety import Envelope
+
+TICK = 0.005
+JOIN_S = 5.0
+HOME = {
+    "shoulder_pan": 0.0,
+    "shoulder_lift": -60.0,
+    "elbow_flex": 60.0,
+    "wrist_flex": 0.0,
+    "wrist_roll": 0.0,
+    "gripper": 0.0,
+}
+FAR = {"shoulder_pan": 90.0}  # 1.5 s at 60 deg/s: long enough to interrupt
+
+
+class SignalArm(FakeArm):
+    """FakeArm that sets an Event on its first write, so tests can wait for motion to start."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.first_write = threading.Event()
+        self.torque_calls: list[bool] = []
+
+    def set_torque(self, enabled):
+        super().set_torque(enabled)
+        self.torque_calls.append(enabled)
+
+    def write_joints(self, target):
+        super().write_joints(target)
+        self.first_write.set()
+
+
+@pytest.fixture(scope="module")
+def kin():
+    return Kinematics()
+
+
+def _cfg(**over) -> RobotCfg:
+    raw = {
+        "backend": "fake",
+        "port": "x",
+        "robot_id": "t",
+        "workspace": {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "z": (-0.5, 0.5)},
+        "max_joint_speed_dps": 60.0,
+        "home": {**HOME, "shoulder_lift": -50.0, "elbow_flex": 50.0},
+    }
+    raw.update(over)
+    return RobotCfg.model_validate(raw)
+
+
+def _make(kin, timeout=5.0, initial=HOME, **cfg_over):
+    arm = SignalArm(initial=initial)
+    arm.connect()
+    cfg = _cfg(**cfg_over)
+    limits = controller_limits(arm)
+    ctl = MotionController(arm, Envelope(cfg, kin, limits), kin, cfg, timeout, tick_s=TICK)
+    return arm, ctl
+
+
+def _in_thread(fn, *args, **kw):
+    box = {}
+
+    def run():
+        box["result"] = fn(*args, **kw)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, box
+
+
+def _join(t):
+    t.join(JOIN_S)
+    assert not t.is_alive(), "move thread did not finish"
+
+
+def _assert_frozen(arm):
+    """After the move returned, nothing may write to the arm any more."""
+    n = len(arm.history)
+    time.sleep(40 * TICK)
+    assert len(arm.history) == n
+
+
+def test_move_joints_reaches_target(kin):
+    arm, ctl = _make(kin)
+    goal = {**HOME, "shoulder_pan": 10.0, "wrist_flex": -5.0}
+    res = ctl.move_joints(goal)
+    assert isinstance(res, MoveResult)
+    assert res.status == "done", res.reason
+    assert res.final_joints == pytest.approx(goal)
+    assert arm.history[-1] == pytest.approx(goal)
+    assert arm.torque is True
+    steps = [HOME, *arm.history]
+    for a, b in itertools.pairwise(steps):
+        assert max(abs(b[n] - a[n]) for n in a) <= 60.0 * TICK + 1e-6
+
+
+def test_partial_target_keeps_other_joints(kin):
+    _arm, ctl = _make(kin)
+    res = ctl.move_joints({"shoulder_pan": -5.0})
+    assert res.status == "done"
+    assert res.final_joints == pytest.approx({**HOME, "shoulder_pan": -5.0})
+
+
+def test_speed_scale_slows_and_is_clamped(kin):
+    counts = {}
+    for scale in (1.0, 0.5, 0.05, 7.0):
+        arm, ctl = _make(kin)
+        assert ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale).status == "done"
+        counts[scale] = len(arm.history)
+    assert counts[0.5] == 2 * counts[1.0]
+    assert counts[0.05] == 20 * counts[1.0]  # the minimum is honoured
+    assert counts[7.0] == counts[1.0]  # clamped to 1
+
+
+@pytest.mark.parametrize("scale", [0.0, -1.0, 0.01, math.nan, math.inf])
+def test_bad_speed_scale_rejected(kin, scale):
+    arm, ctl = _make(kin)
+    res = ctl.move_joints({"shoulder_pan": 3.0}, speed_scale=scale)
+    assert res.status == "rejected"
+    assert "speed_scale" in res.reason
+    assert arm.history == []
+
+
+def test_stop_from_other_thread_halts_and_holds(kin):
+    arm, ctl = _make(kin)
+    t, box = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    time.sleep(0.05)
+    ctl.stop()
+    assert ctl.state()["moving"] is False  # stop() returns once the move has halted
+    _join(t)
+    res = box["result"]
+    assert res.status == "stopped"
+    assert arm.torque is True
+    assert 0.0 < res.final_joints["shoulder_pan"] < 90.0
+    assert arm.history[-1] == arm.history[-2]  # hold re-commands the last waypoint
+    assert res.final_joints == arm.history[-1]
+    _assert_frozen(arm)
+
+
+def test_stop_latches_until_resume(kin):
+    arm, ctl = _make(kin)
+    t, _ = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    ctl.stop()
+    _join(t)
+    n = len(arm.history)
+    res = ctl.move_joints({"shoulder_pan": 1.0})
+    assert res.status == "stopped"
+    assert "resume" in res.reason
+    assert len(arm.history) == n
+    ctl.resume()
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda c: c.move_joints({"shoulder_pan": 1.0}), lambda c: c.home(),
+     lambda c: c.gripper(50.0), lambda c: c.move_delta((0.0, 0.0, 0.01)),
+     lambda c: c.move_ee(Pose((0.25, 0.0, 0.15)))],
+    ids=["joints", "home", "gripper", "delta", "ee"],
+)
+def test_stop_between_moves_blocks_next_move(kin, call):
+    arm, ctl = _make(kin)
+    ctl.stop()  # idle stop still latches
+    assert arm.history == []
+    res = call(ctl)
+    assert res.status == "stopped"
+    assert "orah resume" in res.reason
+    assert res.final_joints == HOME
+    assert arm.history == []
+    ctl.resume()
+    assert call(ctl).status == "done"
+
+
+class _HookLock:
+    """Lock wrapper that runs a hook right after a successful acquire (the acquire window)."""
+
+    def __init__(self, hook):
+        self._lock = threading.Lock()
+        self.hook = hook
+
+    def acquire(self, *a, **kw):
+        ok = self._lock.acquire(*a, **kw)
+        if ok and self.hook is not None:
+            hook, self.hook = self.hook, None
+            hook()
+        return ok
+
+    def release(self):
+        self._lock.release()
+
+
+def test_stop_in_acquire_window_not_lost(kin):
+    arm, ctl = _make(kin)
+    ctl._slot = _HookLock(ctl.stop)  # stop lands after the slot is taken, before the move starts
+    res = ctl.move_joints(FAR)
+    assert res.status == "stopped"
+    assert arm.history == []
+
+
+def test_relax_race_move_between_stop_and_slot(kin):
+    arm, ctl = _make(kin)
+    racer = {}
+    real_stop = ctl.stop
+
+    def stop_then_race():
+        real_stop()
+        t, box = _in_thread(ctl.move_joints, FAR)  # a move arriving inside relax()
+        t.join(JOIN_S)
+        racer["result"] = box.get("result")
+
+    ctl.stop = stop_then_race
+    ctl.relax()
+    assert racer["result"].status == "stopped"
+    assert arm.history == []
+    assert arm.torque is False
+    assert arm.torque_calls[-1] is False
+    _assert_frozen(arm)
+    assert arm.torque is False
+
+
+def test_relax_while_moving_never_reenables_torque(kin):
+    arm, ctl = _make(kin)
+    t, box = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    ctl.relax()
+    assert arm.torque_calls[-1] is False  # nothing enabled torque after relax turned it off
+    _join(t)
+    assert box["result"].status == "stopped"
+    _assert_frozen(arm)
+    assert arm.torque is False
+    assert arm.torque_calls[-1] is False
+
+
+def test_stop_when_idle_writes_nothing(kin):
+    arm, ctl = _make(kin)
+    ctl.stop()
+    assert arm.history == []
+
+
+def test_torque_on_at_start(kin):
+    arm, ctl = _make(kin)
+    assert arm.torque is True
+    assert arm.torque_calls == [True]
+    assert ctl.state()["torque"] is True
+
+
+def test_relax_disables_torque(kin):
+    arm, ctl = _make(kin)
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"
+    assert ctl.state()["torque"] is True
+    ctl.relax()
+    assert arm.torque is False
+    assert ctl.state()["torque"] is False
+
+
+def test_relax_during_move_stops_then_torque_off(kin):
+    arm, ctl = _make(kin)
+    t, box = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    ctl.relax()
+    _join(t)
+    assert box["result"].status == "stopped"
+    assert arm.torque is False
+    _assert_frozen(arm)
+    assert arm.torque is False
+
+
+def test_watchdog_trips_without_heartbeat(kin):
+    arm, ctl = _make(kin, timeout=0.1)
+    t0 = time.monotonic()
+    res = ctl.move_joints(FAR)
+    assert res.status == "watchdog"
+    assert time.monotonic() - t0 < 1.0
+    assert 0.0 < res.final_joints["shoulder_pan"] < 90.0
+    assert arm.torque is True
+    assert arm.history[-1] == arm.history[-2]
+    _assert_frozen(arm)
+
+
+def test_heartbeat_keeps_move_alive(kin):
+    _arm, ctl = _make(kin, timeout=0.1)
+    done = threading.Event()
+
+    def beat():
+        while not done.wait(0.02):
+            ctl.heartbeat()
+
+    hb = threading.Thread(target=beat, daemon=True)
+    hb.start()
+    try:
+        res = ctl.move_joints({"shoulder_pan": 30.0})  # 0.5 s, five times the timeout
+    finally:
+        done.set()
+        hb.join(JOIN_S)
+    assert res.status == "done", res.reason
+    assert res.final_joints["shoulder_pan"] == pytest.approx(30.0)
+
+
+def test_no_watchdog_when_idle(kin):
+    arm, ctl = _make(kin, timeout=0.1)
+    time.sleep(0.3)
+    assert arm.history == []  # nothing happened while idle
+    res = ctl.move_joints({"shoulder_pan": 1.0})
+    assert res.status == "done", res.reason
+
+
+def test_concurrent_move_busy(kin):
+    arm, ctl = _make(kin)
+    t, box = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    res = ctl.move_joints({"shoulder_pan": -10.0})
+    assert res.status == "rejected"
+    assert res.reason == "busy"
+    ctl.stop()
+    _join(t)
+    assert box["result"].status == "stopped"
+    assert all(h["shoulder_pan"] >= 0.0 for h in arm.history)  # the busy move never wrote
+
+
+@pytest.mark.parametrize("d", [(0.06, 0.0, 0.0), (0.0, -0.051, 0.0), (0.0, 0.0, 0.2)])
+def test_move_delta_too_large_rejected(kin, d):
+    arm, ctl = _make(kin)
+    res = ctl.move_delta(d)
+    assert res.status == "rejected"
+    assert "0.05" in res.reason
+    assert arm.history == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.move_joints({"elbow_flex": 98.0}),  # inside FakeArm limits, outside URDF
+        lambda c: c.move_joints({"elbow": 10.0}),
+        lambda c: c.move_joints({"shoulder_pan": math.nan}),
+        lambda c: c.move_joints({"shoulder_lift": 60.0, "elbow_flex": 60.0, "wrist_flex": 40.0}),
+        lambda c: c.move_ee(Pose((1.0, 0.0, 0.1))),
+        lambda c: c.move_delta((0.0, 0.0, 0.0), speed_scale=math.nan),
+        lambda c: c.move_joints({"shoulder_pan": 1.0}, speed_scale=0.0),
+        lambda c: c.gripper(120.0),
+        lambda c: c.gripper(-1.0),
+    ],
+    ids=["urdf_limit", "unknown_joint", "nan", "into_table", "ik_fail", "nan_speed",
+         "gripper_high", "gripper_low", "zero_speed"],
+)
+def test_rejected_move_does_not_write(kin, call):
+    arm, ctl = _make(kin)
+    res = call(ctl)
+    assert res.status == "rejected"
+    assert res.reason
+    assert arm.history == []
+    assert arm.torque_calls == [True]  # only the controller start touched torque
+    assert res.final_joints == HOME
+
+
+def test_move_ee_reaches_position_and_keeps_roll(kin):
+    _arm, ctl = _make(kin, initial={**HOME, "wrist_roll": 15.0})
+    target = kin.fk({**HOME, "shoulder_pan": 15.0, "shoulder_lift": -40.0}).xyz
+    res = ctl.move_ee(Pose(target))
+    assert res.status == "done", res.reason
+    assert np.linalg.norm(np.array(kin.fk(res.final_joints).xyz) - target) <= 0.005
+    assert res.final_joints["wrist_roll"] == 15.0
+
+
+def test_move_ee_uses_controller_limits(kin):
+    # same scenario as the kinematics limits test: the seed solution needs wrist_flex > 80
+    # (table lowered: this joint path sweeps low, and only the IK choice is under test here)
+    start = {**HOME, "shoulder_lift": -90.0, "elbow_flex": 90.0}
+    _arm, ctl = _make(kin, initial=start, table_z=-0.5)
+    ctl.limits["wrist_flex"] = (-80.0, 80.0)
+    target = kin.fk({**HOME, "shoulder_lift": 0.0, "elbow_flex": 60.0, "wrist_flex": 60.0}).xyz
+    res = ctl.move_ee(Pose(target))
+    assert res.status == "done", res.reason
+    assert -80.0 <= res.final_joints["wrist_flex"] <= 80.0
+
+
+def test_move_delta_moves_in_base_frame(kin):
+    _arm, ctl = _make(kin)
+    before = np.array(kin.fk(HOME).xyz)
+    res = ctl.move_delta((0.0, 0.03, -0.02))
+    assert res.status == "done", res.reason
+    after = np.array(kin.fk(res.final_joints).xyz)
+    assert np.linalg.norm(after - before - (0.0, 0.03, -0.02)) <= 0.005
+
+
+def test_gripper_moves_only_gripper(kin):
+    _arm, ctl = _make(kin)
+    res = ctl.gripper(50.0)
+    assert res.status == "done"
+    assert res.final_joints == pytest.approx({**HOME, "gripper": 50.0})
+
+
+def test_home_reaches_config_home(kin):
+    _arm, ctl = _make(kin)
+    res = ctl.home()
+    assert res.status == "done"
+    assert res.final_joints == pytest.approx(ctl.cfg.home)
+
+
+def test_state_reports(kin):
+    _arm, ctl = _make(kin)
+    s = ctl.state()
+    assert s["joints"] == HOME
+    assert s["ee_pose"]["xyz"] == pytest.approx(kin.fk(HOME).xyz)
+    assert len(s["ee_pose"]["rpy"]) == 3
+    assert s["moving"] is False
+    assert s["torque"] is True
+
+
+def test_state_while_moving(kin):
+    arm, ctl = _make(kin)
+    t, _ = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    assert ctl.state()["moving"] is True
+    ctl.stop()
+    _join(t)
+
+
+def test_controller_limits_intersect_arm_and_urdf():
+    arm = FakeArm(limits={**FakeArm().joint_limits(), "shoulder_pan": (-30.0, 200.0)})
+    lim = controller_limits(arm)
+    assert lim["shoulder_pan"] == pytest.approx((-30.0, 110.0), abs=0.01)  # arm lo, URDF hi
+    assert lim["elbow_flex"] == pytest.approx((-96.83, 96.83), abs=0.01)
+    assert lim["gripper"] == (0.0, 100.0)
+
+
+def test_bad_heartbeat_timeout_rejected(kin):
+    arm = FakeArm()
+    cfg = _cfg()
+    with pytest.raises(ValueError):
+        MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 0.0)
+
+
+# ---- out-of-envelope recovery (R18) ----------------------------------------------------------
+
+REST = {**HOME, "shoulder_lift": -100.0, "elbow_flex": 100.0, "wrist_flex": 60.0}  # old rest
+
+
+def test_home_from_old_rest_pose(kin):
+    arm, ctl = _make(kin, initial=REST)
+    assert ctl.envelope.violation(REST)[0] > 0  # elbow 100 is past the URDF limit 96.8
+    res = ctl.home()
+    assert res.status == "done", res.reason
+    assert res.final_joints == pytest.approx(ctl.cfg.home)
+    # recovery moves are capped at a quarter of the speed
+    steps = [REST, *arm.history]
+    worst = max(max(abs(b[n] - a[n]) for n in a) for a, b in itertools.pairwise(steps))
+    assert worst <= 0.25 * 60.0 * TICK + 1e-6
+
+
+def test_recovery_move_getting_worse_rejected(kin):
+    start = {**HOME, "shoulder_lift": -100.0, "elbow_flex": 99.0}
+    arm, ctl = _make(kin, initial=start)
+    res = ctl.move_joints({"shoulder_lift": 90.0, "elbow_flex": 90.0})  # sweeps below the table
+    assert res.status == "rejected"
+    assert res.reason.startswith("arm is outside the safe envelope (elbow_flex 99.0 > 96.8)")
+    assert "home()" in res.reason
+    assert "run `orah relax`, move it by hand into the workspace, then `orah resume`" in res.reason
+    assert arm.history == []
+
+
+def test_gripper_allowed_from_outside(kin):
+    arm, ctl = _make(kin, initial=REST)
+    res = ctl.gripper(40.0)
+    assert res.status == "done", res.reason
+    assert res.final_joints == pytest.approx({**REST, "gripper": 40.0})
+    assert all(h["elbow_flex"] == REST["elbow_flex"] for h in arm.history)  # arm stayed put
+
+
+class GatedArm(SignalArm):
+    """Arm whose writes block while `gate` is closed (a slow or hung serial call)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+        self.gate.set()
+        self.in_write = threading.Event()
+
+    def write_joints(self, target):
+        self.in_write.set()
+        self.gate.wait(JOIN_S)
+        super().write_joints(target)
+
+
+def test_relax_waits_for_a_slow_move_then_torque_off(kin, monkeypatch):
+    import orah.motion
+
+    monkeypatch.setattr(orah.motion, "STOP_WAIT_S", 0.05)  # stop() gives up quickly
+    arm = GatedArm(initial=HOME)
+    arm.connect()
+    cfg = _cfg()
+    ctl = MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0, TICK)
+    t, box = _in_thread(ctl.move_joints, FAR)
+    assert arm.first_write.wait(JOIN_S)
+    arm.gate.clear()
+    arm.in_write.clear()
+    assert arm.in_write.wait(JOIN_S)  # the move is now stuck inside a write
+    after = {}
+
+    def relax():
+        ctl.relax()  # an exception here leaves `after` empty and fails below
+        after["n"] = len(arm.history)
+
+    r = threading.Thread(target=relax, daemon=True)
+    r.start()
+    r.join(0.3)
+    assert r.is_alive()  # relax must not turn torque off under a running move
+    assert arm.torque is True
+    arm.gate.set()
+    r.join(JOIN_S)
+    assert not r.is_alive()
+    _join(t)
+    assert box["result"].status == "stopped"
+    assert arm.torque_calls[-1] is False
+    assert len(arm.history) == after["n"]  # nothing written after relax returned
+    _assert_frozen(arm)
+
+
+def test_watchdog_trip_latches_until_resume(kin):
+    arm, ctl = _make(kin, timeout=0.1)
+    assert ctl.move_joints(FAR).status == "watchdog"
+    n = len(arm.history)
+    res = ctl.move_joints({"shoulder_pan": 1.0})
+    assert res.status == "stopped"
+    assert "watchdog" in res.reason and "orah resume" in res.reason
+    assert len(arm.history) == n
+    ctl.resume()
+    ctl.heartbeat()
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"

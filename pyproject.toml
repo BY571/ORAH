@@ -40,6 +40,7 @@ packages = ["src/orah"]
 addopts = "-m 'not hardware'"
 testpaths = ["tests"]
 markers = ["hardware: needs a real arm or camera (skipped by default)"]
+filterwarnings = ["ignore:Please update your 'hppfcl' imports to 'coal':DeprecationWarning"]
 
 [tool.ruff]
 line-length = 100

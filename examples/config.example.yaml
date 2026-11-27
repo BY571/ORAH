@@ -25,11 +25,11 @@ robot:
   table_margin: 0.01
   max_joint_speed_dps: 60.0
   max_ee_speed_mps: 0.10
-  home:
+  home:                             # folded, tip about 9 cm above the table; must lie inside the envelope
     shoulder_pan: 0.0
-    shoulder_lift: -100.0
-    elbow_flex: 100.0
-    wrist_flex: 60.0
+    shoulder_lift: -90.0
+    elbow_flex: 90.0
+    wrist_flex: 20.0
     wrist_roll: 0.0
     gripper: 0.0
 

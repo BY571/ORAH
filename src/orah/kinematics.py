@@ -6,6 +6,7 @@ The gripper joint does not move any of the tracked frames and is ignored.
 """
 
 import threading
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,25 @@ ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wris
 IK_TOLERANCE_M = 0.005
 # (shoulder_lift, elbow_flex, wrist_flex) restarts tried when the seed does not converge
 FALLBACK_POSTURES = [(-60, 60, 0), (-20, 40, 40), (20, 60, 20), (-80, 90, 30), (40, 20, 0)]
+# The shoulder_pan axis sits this far in front of the base origin, and a positive pan swings
+# the arm toward -y (so pan = atan2(-y, x - offset) points the arm at a target).
+PAN_AXIS_X_M = 0.0388
+
+
+def fallback_pan_deg(xyz: tuple[float, float, float]) -> float:
+    """Pan angle (degrees) that points the arm's vertical plane at `xyz`."""
+    return float(np.degrees(np.arctan2(-xyz[1], xyz[0] - PAN_AXIS_X_M)))
+
+
+def urdf_joint_limits(urdf_path: Path | str = URDF_PATH) -> dict[str, tuple[float, float]]:
+    """Hard limits (degrees) of the arm joints from the URDF; the gripper (0-100) is excluded."""
+    out = {}
+    for joint in ET.parse(urdf_path).getroot().iter("joint"):
+        name, limit = joint.get("name"), joint.find("limit")
+        if name in ARM_JOINTS and limit is not None:
+            lo, hi = float(limit.get("lower")), float(limit.get("upper"))
+            out[name] = (float(np.degrees(lo)), float(np.degrees(hi)))
+    return out
 
 
 class IKError(Exception):
@@ -97,28 +117,56 @@ class Kinematics:
             reached = self._k.forward_kinematics(sol)[:3, 3]
         return sol, float(np.linalg.norm(reached - t[:3, 3]))
 
-    def ik(self, target: Pose, seed: dict[str, float]) -> dict[str, float]:
-        """Joints reaching `target`; position only when `target.rpy` is None."""
+    def ik(
+        self,
+        target: Pose,
+        seed: dict[str, float],
+        limits: dict[str, tuple[float, float]] | None = None,
+    ) -> dict[str, float]:
+        """Joints reaching `target`; position only when `target.rpy` is None.
+
+        The seed is tried first, then FALLBACK_POSTURES aimed at the target. With `limits`,
+        the first converged candidate whose joints all lie within them is returned.
+        """
         t = np.eye(4)
         t[:3, 3] = target.xyz
         if target.rpy is not None:
             t[:3, :3] = _rot(target.rpy)
-        pan = float(np.degrees(np.arctan2(target.xyz[1], target.xyz[0])))
+        pan = fallback_pan_deg(target.xyz)
         starts = [self._vec(seed)]
         for lift, elbow, wflex in FALLBACK_POSTURES:
             starts.append(np.array([pan, lift, elbow, wflex, seed["wrist_roll"]], dtype=float))
-        best, err = None, float("inf")
+        err, out_of_limits = float("inf"), None
         with self._lock:
             for start in starts:  # placo IK is local, so retry from other postures
                 sol, e = self._solve(start, t, target.rpy is None)
-                if np.isfinite(e) and e < err:
-                    best, err = sol, e
-                if err <= IK_TOLERANCE_M:
+                if not np.isfinite(e):
+                    continue
+                err = min(err, e)
+                if e > IK_TOLERANCE_M:
+                    continue
+                out = {n: float(v) for n, v in zip(ARM_JOINTS, sol, strict=True)}
+                bad = _outside(out, limits)
+                if bad is None:
                     break
-        if best is None or err > IK_TOLERANCE_M:
-            raise IKError(f"target {target.xyz} unreachable: residual {err * 1000:.1f} mm")
-        sol = best
-        out = {n: float(v) for n, v in zip(ARM_JOINTS, sol, strict=True)}
+                out_of_limits = bad
+            else:
+                if out_of_limits is not None:
+                    raise IKError(
+                        f"target {target.xyz}: every solution is outside the joint limits "
+                        f"({out_of_limits})"
+                    )
+                raise IKError(f"target {target.xyz} unreachable: residual {err * 1000:.1f} mm")
         if "gripper" in seed:
             out["gripper"] = seed["gripper"]
         return out
+
+
+def _outside(joints: dict[str, float], limits: dict[str, tuple[float, float]] | None) -> str | None:
+    """Description of the first joint outside `limits`, or None if all are within."""
+    for name, value in joints.items():
+        if limits and name in limits:
+            lo, hi = limits[name]
+            if not lo <= value <= hi:
+                return f"{name} = {value:.1f} not in [{lo:.1f}, {hi:.1f}]"
+    return None

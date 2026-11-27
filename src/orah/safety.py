@@ -9,6 +9,13 @@ from orah.kinematics import ARM_JOINTS, Kinematics
 # are joint axes, but the STS3215 housings stick out about 2 cm around them.
 CLEARANCE_M = {"elbow": 0.03, "wrist": 0.03, "gripper_tip": 0.0}
 
+# Recovery from a start outside the envelope: deficits are normalised by these scales so a
+# joint 10 deg past its limit counts like a point 1 cm below the table or outside the box.
+JOINT_SCALE_DEG = 10.0
+DISTANCE_SCALE_M = 0.01
+RECOVERY_TOL = 1e-6
+RECOVERY_SPEED_SCALE = 0.25  # speed cap for a recovery move (applied by the controller)
+
 
 class SafetyViolation(Exception):
     def __init__(self, reason: str, waypoint_index: int = 0):
@@ -56,9 +63,91 @@ class Envelope:
             for i in range(1, n + 1)
         ]
 
-    def check_path(self, waypoints: list[dict[str, float]]) -> None:
+    def deficits(self, wp: dict[str, float]) -> dict[str, tuple[float, str]]:
+        """Every envelope term of `wp`: normalised deficit (0.0 when satisfied) and its text.
+
+        One term per joint limit, per tracked point against its table limit and per workspace
+        box axis of the tip. Degrees beyond a joint limit count /10, metres below a table
+        limit or outside the box count /0.01.
+        """
+        for name in ARM_JOINTS:
+            if name not in wp:
+                raise SafetyViolation(f"missing joint {name}")
+        out: dict[str, tuple[float, str]] = {}
+        for name, value in wp.items():
+            if name not in self.limits:
+                raise SafetyViolation(f"unknown joint {name!r}")
+            lo, hi = self.limits[name]
+            if value > hi:
+                out[f"joint:{name}"] = ((value - hi) / JOINT_SCALE_DEG, f"{name} {value:.1f} > {hi:.1f}")
+            else:
+                d = max(0.0, (lo - value) / JOINT_SCALE_DEG)
+                out[f"joint:{name}"] = (d, f"{name} {value:.1f} < {lo:.1f}")
+        floor = self.cfg.table_z + self.cfg.table_margin
+        points = self.kin.fk_points(wp)
+        for name, p in points.items():
+            limit = floor + CLEARANCE_M[name]
+            d = max(0.0, (limit - float(p[2])) / DISTANCE_SCALE_M)
+            out[f"table:{name}"] = (d, f"{name} z {p[2]:.4f} m < {limit:.4f} m")
+        for axis, v in zip("xyz", points["gripper_tip"], strict=True):
+            lo, hi = getattr(self.cfg.workspace, axis)
+            d = max(0.0, float(max(lo - v, v - hi)) / DISTANCE_SCALE_M)
+            out[f"box:{axis}"] = (d, f"gripper_tip {axis} {v:.3f} m outside [{lo}, {hi}]")
+        return out
+
+    def violation(self, wp: dict[str, float]) -> tuple[float, str]:
+        """The worst term of deficits(wp): (0.0, "") inside the envelope."""
+        worst, desc = 0.0, ""
+        for d, text in self.deficits(wp).values():
+            if d > worst:
+                worst, desc = d, text
+        return float(worst), desc
+
+    def check_path(
+        self, waypoints: list[dict[str, float]], start: dict[str, float] | None = None
+    ) -> None:
         """Check every waypoint. Input must be dense plan() output: only the given waypoints
-        are tested, nothing between them, so sparse lists can hide a dip below the table."""
+        are tested, nothing between them, so sparse lists can hide a dip below the table.
+
+        With `start` outside the envelope (recovery), a path that moves no arm joint is
+        allowed. Otherwise each term of deficits() is checked on its own: a term satisfied at
+        the start must stay satisfied at every waypoint, a violated term may never grow, and
+        every term must be 0 at the goal. With `start` inside or None the strict per-waypoint
+        rule applies.
+        """
+        if start is not None:
+            v0, desc = self.violation(start)
+            if v0 > 0:
+                self._check_recovery(waypoints, start, desc)
+                return
+        self._check_strict(waypoints)
+
+    def _check_recovery(
+        self, waypoints: list[dict[str, float]], start: dict[str, float], desc: str
+    ) -> None:
+        if all(wp.get(n) == start[n] for wp in waypoints for n in ARM_JOINTS):
+            return  # gripper only: the arm does not move
+        head = (
+            f"arm is outside the safe envelope ({desc}): run `orah relax`, move it by hand "
+            "into the workspace, then `orah resume`; or call home()"
+        )
+        prev = {k: d for k, (d, _) in self.deficits(start).items()}
+        clean = {k for k, d in prev.items() if d == 0.0}
+        for i, wp in enumerate(waypoints):
+            terms = self.deficits(wp)
+            for key, (d, what) in terms.items():
+                if key in clean and d > 0:
+                    raise SafetyViolation(f"{head}; this path adds a new violation ({what})", i)
+                if d > prev[key] + RECOVERY_TOL:
+                    raise SafetyViolation(f"{head}; this path makes it worse ({what})", i)
+            prev = {k: d for k, (d, _) in terms.items()}
+        left = [what for d, what in self.deficits(waypoints[-1]).values() if d > 0]
+        if left:
+            raise SafetyViolation(
+                f"{head}; this path does not end inside it ({left[0]})", len(waypoints) - 1
+            )
+
+    def _check_strict(self, waypoints: list[dict[str, float]]) -> None:
         floor = self.cfg.table_z + self.cfg.table_margin
         box = self.cfg.workspace
         for i, wp in enumerate(waypoints):
