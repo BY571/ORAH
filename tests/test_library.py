@@ -92,3 +92,78 @@ def test_skill_note_name_collision_rejected(tmp_path):
     lib.save_note("pick_cube", "text", [], None)
     with pytest.raises(ValueError):
         lib.save_skill("pick_cube", CODE, "d", [], None)
+
+
+def _import_in_subprocess(tmp_path, stmt):
+    return subprocess.run(
+        [sys.executable, "-c",
+         f"import sys; sys.path.insert(0, {str(tmp_path / 'skills')!r}); {stmt}"],
+        check=False, capture_output=True, text=True)
+
+
+def test_broken_skill_does_not_break_sibling(tmp_path):
+    lib = Library(tmp_path)
+    lib.save_skill("bad_one", "import nonexistent_mod\ndef bad_one():\n    pass\n", "d", [], None)
+    lib.save_skill("pick_cube", CODE, "d", [], None)
+    out = _import_in_subprocess(tmp_path, "from orah_lib import pick_cube; print(pick_cube(1))")
+    assert out.returncode == 0 and out.stdout.strip() == "picked"
+    bad = _import_in_subprocess(tmp_path, "import orah_lib; print(dir(orah_lib)); orah_lib.bad_one")
+    assert bad.returncode != 0 and "nonexistent_mod" in bad.stderr
+    miss = _import_in_subprocess(tmp_path, "import orah_lib; orah_lib.nope")
+    assert "AttributeError" in miss.stderr
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"tags": "abc"}, {"tags": [1]}, {"description": None}, {"code": 5}, {"code": None},
+])
+def test_skill_input_types_validated(tmp_path, kwargs):
+    args = {"name": "pick_cube", "code": CODE, "description": "d", "tags": [], "run_id": None}
+    args.update(kwargs)
+    with pytest.raises(ValueError):
+        Library(tmp_path).save_skill(**args)
+
+
+def test_note_input_types_validated(tmp_path):
+    lib = Library(tmp_path)
+    with pytest.raises(ValueError):
+        lib.save_note("n", None, [], None)
+    with pytest.raises(ValueError):
+        lib.save_note("n", "t", "tag", None)
+    with pytest.raises(ValueError):
+        lib.save_note(3, "t", [], None)
+
+
+def test_missing_file_and_corrupt_index(tmp_path):
+    lib = Library(tmp_path)
+    lib.save_note("gone", "findme", [], None)
+    lib.save_note("here", "findme", [], None)
+    (tmp_path / "notes" / "gone.md").unlink()
+    assert [e.name for e in lib.search("findme")] == ["here"]
+    with pytest.raises(KeyError, match="gone.md"):
+        lib.read("gone")
+    (tmp_path / "index.json").write_text("{not json")
+    with pytest.raises(ValueError, match="index.json"):
+        lib.search("x")
+    assert (tmp_path / "index.json").read_text() == "{not json"
+
+
+def test_non_ascii_name_rejected_and_utf8(tmp_path):
+    lib = Library(tmp_path)
+    with pytest.raises(ValueError):
+        lib.save_skill("pïck", "def pïck():\n    pass\n", "d", [], None)
+    lib.save_note("u", "Grösse ✓", ["ü"], None)
+    assert lib.read("u").body == "Grösse ✓"
+
+
+def test_overwrite_removes_stale_pyc_and_keeps_created_in(tmp_path):
+    import json
+    lib = Library(tmp_path)
+    lib.save_skill("pick_cube", CODE, "v1", [], "r0")
+    cache = tmp_path / "skills" / "orah_lib" / "__pycache__"
+    cache.mkdir()
+    (cache / "pick_cube.cpython-312.pyc").write_bytes(b"x")
+    (cache / "other.cpython-312.pyc").write_bytes(b"x")
+    lib.save_skill("pick_cube", CODE, "v2", [], "r9")
+    assert not (cache / "pick_cube.cpython-312.pyc").exists()
+    assert (cache / "other.cpython-312.pyc").exists()
+    assert json.loads((tmp_path / "index.json").read_text())["pick_cube"]["created_in"] == "r0"
