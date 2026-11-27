@@ -1,0 +1,190 @@
+import json
+
+import numpy as np
+from conftest import ScriptedModel, say
+
+from orah.agent.loop import AgentLoop
+from orah.tools import Tool, ToolResult
+
+
+def make_tool(name, calls, result=None):
+    def handler(args):
+        calls.append((name, args))
+        return result(args) if callable(result) else (result or ToolResult(f"{name} ok"))
+
+    return Tool(name, f"{name} tool", {"type": "object", "properties": {}}, handler)
+
+
+def image_result(_args):
+    return ToolResult("2 image(s)", [("wrist", np.zeros((480, 1280, 3), np.uint8)),
+                                     ("overview", np.full((100, 50, 3), 7, np.uint8))])
+
+
+def test_loop_returns_on_stop_tool_without_executing(tmp_path):
+    calls = []
+    tools = [make_tool("observe", calls), make_tool("finish", calls)]
+    model = ScriptedModel([say("look", ("observe", {})),
+                           say("done", ("finish", {"summary": "ok"}))])
+    loop = AgentLoop(model, tools, tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "tool"
+    assert out.tool_name == "finish"
+    assert out.args == {"summary": "ok"}
+    assert out.steps == 2
+    assert calls == [("observe", {})]  # finish was returned, not executed
+
+
+def test_loop_stops_at_max_steps(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("observe", {})) for _ in range(5)])
+    loop = AgentLoop(model, [make_tool("observe", calls)], tmp_path / "t.jsonl", max_steps=3)
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "max_steps"
+    assert out.steps == 3
+    assert len(model.calls) == 3
+    assert len(calls) == 3
+
+
+def test_loop_interrupted_by_should_stop(tmp_path):
+    calls = []
+    flag = {"stop": False}
+    model = ScriptedModel([say("", ("observe", {})) for _ in range(5)],
+                          on_call=lambda: flag.update(stop=True))
+    loop = AgentLoop(model, [make_tool("observe", calls)], tmp_path / "t.jsonl",
+                     should_stop=lambda: flag["stop"])
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "interrupted"
+    assert len(model.calls) == 1
+
+
+def test_image_trimming_keeps_newest_n(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("observe", {})) for _ in range(3)]
+                          + [say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", calls, image_result), make_tool("finish", calls)],
+                     tmp_path / "t.jsonl", max_images_in_context=3)
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    sent, _ = model.calls[-1]  # 6 images taken by now, only the newest 3 sent
+    imgs = [im for m in sent for im in m.images]
+    assert [im.label for im in imgs] == ["overview @ step 2", "wrist @ step 3",
+                                         "overview @ step 3"]
+    text = "\n".join(m.text for m in sent)
+    assert "[image wrist @ step 1 omitted, see " in text
+    assert "[image overview @ step 1 omitted, see " in text
+    assert "[image wrist @ step 2 omitted, see " in text
+    assert "wrist @ step 3 omitted" not in text
+    # observe frames are downscaled to 640 px on the long side, saved, and the full history kept
+    import cv2
+
+    w = cv2.imdecode(np.frombuffer(imgs[1].png, np.uint8), cv2.IMREAD_COLOR)
+    assert w.shape[:2] == (240, 640)
+    small = cv2.imdecode(np.frombuffer(imgs[2].png, np.uint8), cv2.IMREAD_COLOR)
+    assert small.shape[:2] == (100, 50)  # never upscaled
+    assert sum(len(m.images) for m in loop.messages) == 6
+
+
+def test_transcript_written(tmp_path):
+    calls = []
+    model = ScriptedModel([say("let me look", ("observe", {})), say("", ("finish", {"summary": "s"}))])
+    path = tmp_path / "run" / "transcript.jsonl"
+    loop = AgentLoop(model, [make_tool("observe", calls, image_result)], path, system="SYS")
+    loop.add_user_message("the task")
+    loop.step_until({"finish"})
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r["role"] for r in rows] == ["system", "user", "assistant", "tool", "assistant"]
+    assert rows[0]["text"] == "SYS"
+    assert rows[1]["text"] == "the task"
+    assert rows[2]["text"] == "let me look"
+    assert rows[2]["tool_calls"][0]["name"] == "observe"
+    tool_row = rows[3]
+    assert tool_row["tool_call_id"] == rows[2]["tool_calls"][0]["id"]
+    assert [i["label"] for i in tool_row["images"]] == ["wrist @ step 1", "overview @ step 1"]
+    for img in tool_row["images"]:  # images as frame paths, not pixels
+        assert (path.parent / img["path"]).is_file()
+    assert "iVBOR" not in path.read_text()  # no base64 PNG in the transcript
+
+
+def test_invalid_arguments_reach_tool(tmp_path):
+    calls = []
+    bad = {"_invalid_arguments": "{not json"}
+    model = ScriptedModel([say("", ("observe", bad)), say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", calls)], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert calls == [("observe", bad)]
+
+
+def test_unknown_tool_and_no_tool_call_are_answered(tmp_path):
+    model = ScriptedModel([say("", ("teleport", {})), say("just thinking"),
+                           say("", ("finish", {}))])
+    loop = AgentLoop(model, [], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "tool"
+    sent, _ = model.calls[1]
+    assert sent[-1].role == "tool" and "unknown tool" in sent[-1].text
+    sent, _ = model.calls[2]
+    assert sent[-1].role == "user" and "call a tool" in sent[-1].text
+
+
+def test_pending_stop_tool_is_answered_before_next_turn(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("request_inference", {"plan": "p"})),
+                           say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", calls)], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    first = loop.step_until({"request_inference", "finish"})
+    loop.answer(first, "operator rejected: move slower")
+    loop.step_until({"finish"})
+    sent, _ = model.calls[1]
+    assert sent[-1].role == "tool"
+    req_id = next(m for m in loop.messages if m.tool_calls).tool_calls[0].id
+    assert sent[-1].tool_call_id == req_id
+    assert sent[-1].text == "operator rejected: move slower"
+
+
+def test_halted_move_returns_halted(tmp_path):
+    calls = []
+    model = ScriptedModel([say("", ("move_to", {}), ("observe", {}))])
+    tools = [make_tool("move_to", calls, ToolResult("move stopped: operator. The arm halted")),
+             make_tool("observe", calls)]
+    loop = AgentLoop(model, tools, tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "halted"
+    assert out.tool_name == "move_to"
+    assert "stopped" in out.args["reason"]
+    assert calls == [("move_to", {})]  # the rest of that turn is not executed
+    assert loop.messages[-1].role == "tool" and "not executed" in loop.messages[-1].text
+
+
+def test_loop_events(tmp_path):
+    events = []
+    calls = []
+    model = ScriptedModel([say("hello", ("observe", {"code": "x" * 5000})),
+                           say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", calls, image_result)], tmp_path / "t.jsonl",
+                     on_event=lambda kind, data: events.append((kind, data)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    kinds = [k for k, _ in events]
+    assert kinds == ["assistant_text", "tool_call", "tool_result", "tool_call"]
+    assert events[3][1]["name"] == "finish"  # the stop tool is shown, then returned
+    assert events[0][1]["text"] == "hello"
+    assert events[1][1]["name"] == "observe"
+    assert len(events[1][1]["args"]["code"]) < 5000
+    assert len(events[2][1]["images"]) == 2
+
+
+def test_assistant_text_event_truncated(tmp_path):
+    events = []
+    model = ScriptedModel([say("y" * 5000, ("finish", {}))])
+    loop = AgentLoop(model, [], tmp_path / "t.jsonl", on_event=lambda k, d: events.append((k, d)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert 2000 <= len(events[0][1]["text"]) < 2100
+    assert loop.messages[-1].text == "y" * 5000  # the transcript keeps the full text

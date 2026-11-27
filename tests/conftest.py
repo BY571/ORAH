@@ -108,3 +108,41 @@ def live_daemon(tmp_path):
         server.should_exit = True
         t.join(5)
         app.state.shutdown()
+
+
+# ---- scripted model for agent loop / engine tests (Task 13) ----------------------------
+
+
+class ScriptedModel:
+    """A ChatModel that replays scripted assistant messages and records what it was sent.
+
+    Each script item is a Message or a callable(messages, tools) -> Message. `calls` holds a
+    snapshot (messages, tool names) per completion.
+    """
+
+    def __init__(self, script, on_call=None):
+        self.script = list(script)
+        self.calls = []
+        self.on_call = on_call
+
+    def complete(self, messages, tools):
+        import copy
+
+        self.calls.append((copy.deepcopy(messages), [t.name for t in tools]))
+        if self.on_call:
+            self.on_call()
+        if not self.script:
+            raise AssertionError("ScriptedModel ran out of script")
+        item = self.script.pop(0)
+        return item(messages, tools) if callable(item) else item
+
+
+_call_ids = iter(range(1, 1_000_000))
+
+
+def say(text="", *calls):
+    """An assistant message with tool calls given as (name, args) pairs."""
+    from orah.models import Message, ToolCall
+
+    return Message(role="assistant", text=text, tool_calls=[
+        ToolCall(f"call_{next(_call_ids)}", name, args) for name, args in calls])
