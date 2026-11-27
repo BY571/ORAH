@@ -1,5 +1,7 @@
 """Real SO-101 arm backend over lerobot's SOFollower (degrees, gripper 0..100)."""
 
+import contextlib
+
 from lerobot.robots.so_follower import SOFollower
 from lerobot.robots.so_follower.config_so_follower import SOFollowerRobotConfig
 
@@ -28,15 +30,37 @@ class LeRobotArm:
         )
 
     def connect(self) -> None:
-        if not self._robot.calibration:
-            raise self._not_calibrated()
+        """Open the bus, verify calibration, and end with torque on, holding the present pose.
+
+        Order matters: SOFollower.configure() re-enables torque on exit, so the goal position is
+        aligned with the present position (torque off) before it runs.
+        """
+        port = self.cfg.port
+        robot = self._robot
         try:
-            self._robot.connect(calibrate=False)
-        except OSError as exc:
-            raise ConnectionError(f"cannot open arm port {self.cfg.port}: {exc}") from exc
-        if not self._robot.is_calibrated:
-            self._robot.disconnect()
-            raise self._not_calibrated()
+            if not robot.calibration:
+                raise self._not_calibrated()
+            robot.bus.connect()
+            if not robot.is_calibrated:
+                raise self._not_calibrated()
+            robot.bus.disable_torque()
+            self._align_goal()
+            robot.configure()
+        except (OSError, RuntimeError) as exc:  # ConnectionError is an OSError
+            self._safe_disconnect()
+            if isinstance(exc, ConnectionError) and port in str(exc):
+                raise
+            raise ConnectionError(f"cannot connect to arm on {port}: {exc}") from exc
+
+    def _align_goal(self) -> None:
+        bus = self._robot.bus
+        bus.sync_write("Goal_Position", bus.sync_read("Present_Position"))
+
+    def _safe_disconnect(self) -> None:
+        # best effort cleanup while the caller reports the real error
+        with contextlib.suppress(Exception):
+            if self._robot.is_connected:
+                self._robot.disconnect()
 
     def disconnect(self) -> None:
         if self._robot.is_connected:
@@ -44,7 +68,11 @@ class LeRobotArm:
 
     def read_joints(self) -> dict[str, float]:
         obs = self._robot.get_observation()
-        return {k.removesuffix(_SUFFIX): float(v) for k, v in obs.items() if k.endswith(_SUFFIX)}
+        joints = {k.removesuffix(_SUFFIX): float(v) for k, v in obs.items() if k.endswith(_SUFFIX)}
+        missing = [j for j in JOINTS if j not in joints]
+        if missing:
+            raise RuntimeError(f"arm read is missing joints: {missing}")
+        return joints
 
     def write_joints(self, target: dict[str, float]) -> None:
         self._robot.send_action({f"{j}{_SUFFIX}": float(v) for j, v in target.items()})
@@ -54,7 +82,7 @@ class LeRobotArm:
         if enabled:
             # Goal registers may hold a stale value; align them with the present pose first so
             # enabling torque holds the arm where it is instead of jumping.
-            bus.sync_write("Goal_Position", bus.sync_read("Present_Position"))
+            self._align_goal()
             bus.enable_torque()
         else:
             bus.disable_torque()

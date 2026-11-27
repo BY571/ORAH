@@ -26,14 +26,23 @@ class OpenCVCamera:
     def open(self) -> None:
         self.close()
         cap = cv2.VideoCapture(self._device(), cv2.CAP_V4L2)
-        if not cap.isOpened():
+        try:
+            if not cap.isOpened():
+                raise CameraError(f"camera {self.name!r}: cannot open {self.cfg.device}")
+            if self.cfg.fourcc:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.cfg.fourcc))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
+            cap.set(cv2.CAP_PROP_FPS, self.cfg.fps)
+            got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+            if got != (self.cfg.width, self.cfg.height):
+                raise CameraError(
+                    f"camera {self.name!r}: {self.cfg.device} gave {got[0]}x{got[1]}, "
+                    f"config asks {self.cfg.width}x{self.cfg.height}"
+                )
+        except BaseException:
             cap.release()
-            raise CameraError(f"camera {self.name!r}: cannot open {self.cfg.device}")
-        if self.cfg.fourcc:
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.cfg.fourcc))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
-        cap.set(cv2.CAP_PROP_FPS, self.cfg.fps)
+            raise
         self._cap = cap
 
     def close(self) -> None:

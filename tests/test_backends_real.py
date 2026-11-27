@@ -23,9 +23,17 @@ ROBOT = {
 class FakeBus:
     motors: ClassVar = {j: SimpleNamespace(model="sts3215") for j in JOINTS}
 
-    def __init__(self):
+    def __init__(self, log):
         self.writes = []
         self.torque = None
+        self.log = log
+        self.is_connected = False
+
+    def connect(self):
+        if FakeSO.connect_exc:
+            raise FakeSO.connect_exc
+        self.is_connected = True
+        self.log.append("bus.connect")
 
     def resolution(self, model):
         return 4096
@@ -35,12 +43,15 @@ class FakeBus:
 
     def sync_write(self, reg, vals):
         self.writes.append((reg, vals))
+        self.log.append(f"write {reg}")
 
     def enable_torque(self):
         self.torque = True
+        self.log.append("torque on")
 
     def disable_torque(self):
         self.torque = False
+        self.log.append("torque off")
 
 
 class FakeSO:
@@ -48,29 +59,36 @@ class FakeSO:
     calibrated = True
     has_cal = True
     connect_exc = None
+    configure_exc = None
 
     def __init__(self, config):
         FakeSO.last = self
         self.config = config
-        self.bus = FakeBus()
+        self.log = []
+        self.bus = FakeBus(self.log)
         cal = SimpleNamespace(range_min=1000, range_max=3000)
         self.calibration = {j: cal for j in JOINTS} if self.has_cal else {}
-        self.is_connected = False
         self.connect_args = None
         self.sent = None
+
+    @property
+    def is_connected(self):
+        return self.bus.is_connected
 
     @property
     def is_calibrated(self):
         return self.calibrated
 
-    def connect(self, calibrate=True):
-        if self.connect_exc:
-            raise self.connect_exc
-        self.connect_args = calibrate
-        self.is_connected = True
+    def configure(self):
+        # mirrors SOFollower.configure: torque_disabled() re-enables torque on exit
+        self.bus.disable_torque()
+        self.log.append("configure")
+        if FakeSO.configure_exc:
+            raise FakeSO.configure_exc
+        self.bus.enable_torque()
 
     def disconnect(self):
-        self.is_connected = False
+        self.bus.is_connected = False
 
     def get_observation(self):
         return {f"{j}.pos": 1.5 for j in JOINTS} | {"cam": np.zeros(1)}
@@ -86,6 +104,7 @@ def so(monkeypatch):
     monkeypatch.setattr(FakeSO, "calibrated", True)
     monkeypatch.setattr(FakeSO, "has_cal", True)
     monkeypatch.setattr(FakeSO, "connect_exc", None)
+    monkeypatch.setattr(FakeSO, "configure_exc", None)
     return FakeSO
 
 
@@ -102,7 +121,6 @@ def test_config_passed_to_lerobot(so):
 def test_connect_without_calibrating_and_key_mapping(so):
     arm = make_arm()
     arm.connect()
-    assert so.last.connect_args is False
     assert arm.read_joints() == {j: 1.5 for j in JOINTS}  # camera key dropped, ".pos" stripped
     arm.write_joints({"elbow_flex": 3})
     assert so.last.sent == {"elbow_flex.pos": 3.0}
@@ -121,13 +139,40 @@ def test_no_calibration_file_points_to_setup(so, monkeypatch):
     arm = make_arm()
     with pytest.raises(ConnectionError, match="orah setup"):
         arm.connect()
-    assert so.last.connect_args is None  # never touched the port
+    assert "bus.connect" not in so.last.log  # never touched the port
 
 
-def test_busy_port_names_port(so, monkeypatch):
-    monkeypatch.setattr(so, "connect_exc", OSError("busy"))
+@pytest.mark.parametrize("exc", [OSError("busy"), RuntimeError("handshake"), ConnectionError("x")])
+def test_bus_connect_errors_name_port(so, monkeypatch, exc):
+    monkeypatch.setattr(so, "connect_exc", exc)
     with pytest.raises(ConnectionError, match="/dev/ttyFAKE"):
         make_arm().connect()
+
+
+@pytest.mark.parametrize("exc", [OSError("io"), RuntimeError("cfg"), ConnectionError("x")])
+def test_configure_errors_name_port_and_disconnect(so, monkeypatch, exc):
+    monkeypatch.setattr(so, "configure_exc", exc)
+    arm = make_arm()
+    with pytest.raises(ConnectionError, match="/dev/ttyFAKE"):
+        arm.connect()
+    assert not so.last.is_connected
+
+
+def test_connect_aligns_goal_before_any_torque_enable(so):
+    make_arm().connect()
+    log = so.last.log
+    assert log.index("write Goal_Position") < log.index("configure")
+    assert "torque on" not in log[: log.index("write Goal_Position")]
+    assert log[-1] == "torque on"  # ends holding with torque on
+    assert so.last.bus.writes[0] == ("Goal_Position", {j: 10.0 for j in JOINTS})
+
+
+def test_read_joints_missing_joint_raises(so, monkeypatch):
+    arm = make_arm()
+    arm.connect()
+    monkeypatch.setattr(so.last, "get_observation", lambda: {f"{j}.pos": 1.0 for j in JOINTS[:-1]})
+    with pytest.raises(RuntimeError, match="gripper"):
+        arm.read_joints()
 
 
 def test_joint_limits_degrees_and_gripper(so):
@@ -168,7 +213,14 @@ class FakeCap:
         return self.frames is not False
 
     def set(self, k, v):
+        if FakeCap.set_exc:
+            raise FakeCap.set_exc
         self.props[k] = v
+
+    def get(self, k):
+        if FakeCap.size_override and k in FakeCap.size_override:
+            return FakeCap.size_override[k]
+        return self.props.get(k, 0)
 
     def read(self):
         f = self.frames.pop(0) if self.frames else None
@@ -181,6 +233,7 @@ class FakeCap:
 @pytest.fixture
 def cap(monkeypatch):
     FakeCap.instances, FakeCap.plan = [], []
+    FakeCap.set_exc = FakeCap.size_override = None
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
     return FakeCap
 
@@ -240,6 +293,22 @@ def test_open_failure_raises(cap):
     cap.plan = [False]
     with pytest.raises(CameraError, match="/dev/video0"):
         cam().open()
+
+
+def test_set_failure_releases_capture(cap):
+    cap.plan = [[bgr_frame()]]
+    cap.set_exc = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        cam().open()
+    assert cap.instances[0].released
+
+
+def test_size_mismatch_raises_and_releases(cap):
+    cap.size_override = {cv2.CAP_PROP_FRAME_WIDTH: 320, cv2.CAP_PROP_FRAME_HEIGHT: 240}
+    cap.plan = [[bgr_frame()]]
+    with pytest.raises(CameraError, match="wrist.*320x240"):
+        cam().open()
+    assert cap.instances[0].released
 
 
 def test_grab_before_open_tries_open_once(cap):
