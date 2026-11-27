@@ -312,6 +312,19 @@ def test_stopped_move_pauses_and_end_ends_run(env):
     assert env.robot.ended and env.robot.ended[-1]["solved"] is False
 
 
+def test_two_move_errors_in_a_row_pause_for_the_operator(env):
+    env.robot.move_result = MoveResult("error", "arm backend error during the move: OSError", {})
+    move = ("move_to", {"x": 0.2, "y": 0, "z": 0.1})
+    eng, model, gate = env.build(
+        [say("", move), say("", move), say("never sent", ("observe", {}))],
+        {"operator": ["end"]})
+    res = eng.run(TASK)
+    assert len(model.calls) == 2
+    assert len(gate.reasons) == 1 and "2 moves in a row" in gate.reasons[0]
+    assert "paused" in flow(env.events)
+    assert res.solved is False
+
+
 def test_resume_refused_until_latch_clears(env):
     class StubbornGate(Gate):
         def wait_operator(self, reason):
