@@ -38,18 +38,18 @@ class FakeBus:
     def resolution(self, model):
         return 4096
 
-    def sync_read(self, reg):
-        return {j: 10.0 for j in JOINTS}
+    def sync_read(self, reg, motors=None):
+        return {j: 10.0 for j in (motors or JOINTS)}
 
     def sync_write(self, reg, vals):
         self.writes.append((reg, vals))
         self.log.append(f"write {reg}")
 
-    def enable_torque(self):
+    def enable_torque(self, motors=None):
         self.torque = True
         self.log.append("torque on")
 
-    def disable_torque(self):
+    def disable_torque(self, motors=None):
         self.torque = False
         self.log.append("torque off")
 
@@ -197,6 +197,17 @@ def test_torque_on_aligns_goal_first(so):
     assert bus.writes == [("Goal_Position", {j: 10.0 for j in JOINTS})]
     arm.set_torque(False)
     assert bus.torque is False
+
+
+def test_torque_on_with_gripper_goal_keeps_the_grasp(so):
+    # the gripper blocked on an object reads 10 while commanded 0: aligning it to the read
+    # would loosen the grasp, so only the arm joints are aligned to present
+    arm = make_arm()
+    arm.set_torque(True, gripper_goal=0.0)
+    bus = so.last.bus
+    arm_joints = {j: 10.0 for j in JOINTS if j != "gripper"}
+    assert bus.writes == [("Goal_Position", {**arm_joints, "gripper": 0.0})]
+    assert so.last.log[-1] == "torque on"
 
 
 # ---- OpenCV camera (cv2.VideoCapture mocked) ----

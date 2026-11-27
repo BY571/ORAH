@@ -32,10 +32,12 @@ class SignalArm(FakeArm):
         super().__init__(**kw)
         self.first_write = threading.Event()
         self.torque_calls: list[bool] = []
+        self.gripper_goals: list[float | None] = []
 
-    def set_torque(self, enabled):
-        super().set_torque(enabled)
+    def set_torque(self, enabled, gripper_goal=None):
+        super().set_torque(enabled, gripper_goal)
         self.torque_calls.append(enabled)
+        self.gripper_goals.append(gripper_goal)
 
     def write_joints(self, target):
         super().write_joints(target)
@@ -60,8 +62,8 @@ def _cfg(**over) -> RobotCfg:
     return RobotCfg.model_validate(raw)
 
 
-def _make(kin, timeout=5.0, initial=HOME, **cfg_over):
-    arm = SignalArm(initial=initial)
+def _make(kin, timeout=5.0, initial=HOME, arm_kw=None, **cfg_over):
+    arm = SignalArm(initial=initial, **(arm_kw or {}))
     arm.connect()
     cfg = _cfg(**cfg_over)
     limits = controller_limits(arm)
@@ -257,6 +259,37 @@ def test_torque_on_at_start(kin):
     assert arm.torque is True
     assert arm.torque_calls == [True]
     assert ctl.state()["torque"] is True
+
+
+def test_grip_on_object_is_kept_through_later_moves(kin):
+    # the gripper closes on an object: commanded 0, but it reads 30 (blocked)
+    arm, ctl = _make(kin, initial={**HOME, "gripper": 60.0}, arm_kw={"gripper_block": 30.0})
+    assert ctl.gripper(0.0).status == "done"
+    assert arm.read_joints()["gripper"] == 30.0
+    arm.history.clear()
+    assert ctl.move_delta((0.01, 0.0, 0.0)).status == "done"
+    assert ctl.move_joints({"shoulder_pan": 5.0}).status == "done"
+    assert arm.history and {wp["gripper"] for wp in arm.history} == {0.0}
+    assert arm.goal["gripper"] == 0.0  # the squeeze never loosens
+    assert arm.torque_calls == [True]  # torque was on: no move re-enabled (re-aligned) it
+
+
+def test_controller_init_commands_the_read_gripper(kin):
+    arm, _ctl = _make(kin, initial={**HOME, "gripper": 42.0})
+    assert arm.gripper_goals == [42.0]
+
+
+def test_move_after_relax_reenables_once_holding_present_gripper(kin):
+    arm, ctl = _make(kin, initial={**HOME, "gripper": 60.0}, arm_kw={"gripper_block": 30.0})
+    assert ctl.gripper(0.0).status == "done"
+    ctl.relax()
+    ctl.resume()
+    arm.gripper_block = 45.0  # the hand opened a bit while limp
+    arm.goal["gripper"] = 45.0
+    assert ctl.move_joints({"shoulder_pan": 2.0}).status == "done"
+    assert arm.torque_calls == [True, False, True]
+    assert arm.gripper_goals[-1] == 45.0  # re-synced from the read, no snap to 0
+    assert {wp["gripper"] for wp in arm.history[-3:]} == {45.0}
 
 
 def test_relax_disables_torque(kin):

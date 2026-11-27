@@ -19,7 +19,11 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
   watchdog trip holds and latches the stop like `stop()` does.
 - From a start outside the envelope only recovery paths are allowed (see
   `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
-- Torque is enabled when the controller is created; only `relax()` disables it.
+- Torque is enabled when the controller is created; only `relax()` disables it. A move
+  enables it again only when it is off (after relax), never while it is on: re-enabling
+  re-aligns the arm goals with the present (gravity-sagged) pose.
+- The controller keeps the last commanded gripper opening (first read at creation) and every
+  move plans from it, so a gripper blocked on an object keeps being commanded closed.
 """
 
 import math
@@ -107,7 +111,11 @@ class MotionController:
         self._relaxing = False
         self._last_beat = time.monotonic()
         with self._io:  # connect leaves torque on (R16); make it explicit and known
-            self.arm.set_torque(True)
+            first = self.arm.read_joints()
+            # the last commanded gripper opening; every move but gripper() keeps commanding it,
+            # so a grasp is never loosened to the (blocked) read position
+            self._cmd_gripper: float | None = first.get("gripper")
+            self.arm.set_torque(True, gripper_goal=self._cmd_gripper)
             self._torque = True
 
     # ---- moves -------------------------------------------------------------------------
@@ -309,21 +317,30 @@ class MotionController:
             if latched is not None:
                 return MoveResult("stopped", latched, self._read())
             current = self._read()
+            with self._state:
+                torque_on = self._torque
+            if not torque_on or self._cmd_gripper is None:
+                # limp (after relax) the gripper may have been moved by hand: re-sync, so
+                # enabling torque again holds it where it is
+                self._cmd_gripper = current.get("gripper")
+            start = dict(current)
+            if self._cmd_gripper is not None:
+                start["gripper"] = self._cmd_gripper
             try:
                 if not (math.isfinite(speed_scale) and speed_scale >= MIN_SPEED_SCALE):
                     raise _Reject(
                         f"speed_scale must be within [{MIN_SPEED_SCALE}, 1], got {speed_scale}"
                     )
                 scale = min(1.0, float(speed_scale))
-                goal = make_goal(current)
-                self._check_goal(goal, current)
-                if self.envelope.violation(current)[0] > 0:  # recovery: slow
+                goal = make_goal(start)
+                self._check_goal(goal, start)
+                if self.envelope.violation(start)[0] > 0:  # recovery: slow
                     scale = min(scale, RECOVERY_SPEED_SCALE)
                 waypoints = self.envelope.plan(
-                    current, goal, self.cfg.max_joint_speed_dps * scale,
+                    start, goal, self.cfg.max_joint_speed_dps * scale,
                     tick_s=self.tick_s, ee_speed_scale=scale,
                 )
-                self.envelope.check_path(waypoints, start=current)
+                self.envelope.check_path(waypoints, start=start)
             except (_Reject, SafetyViolation) as exc:
                 return MoveResult("rejected", str(exc), current)
             status = self._run(waypoints)
@@ -342,8 +359,9 @@ class MotionController:
         if self._stop.is_set():  # stopped while planning: nothing commanded yet
             return "stopped"
         with self._io:
-            self.arm.set_torque(True)
-            self._torque = True
+            if not self._torque:  # only after relax; re-enabling re-aligns the arm goals
+                self.arm.set_torque(True, gripper_goal=self._cmd_gripper)
+                self._torque = True
         last = None
         t0 = time.monotonic()
         for i, wp in enumerate(waypoints, start=1):
@@ -357,6 +375,7 @@ class MotionController:
             with self._io:
                 self.arm.write_joints(wp)
             last = wp
+            self._cmd_gripper = wp.get("gripper", self._cmd_gripper)
         return "done"
 
     def _interrupted(self) -> Status | None:
@@ -380,7 +399,7 @@ class MotionController:
             with self._state:
                 relaxing = self._relaxing
             if not self._torque and not relaxing:
-                self.arm.set_torque(True)
+                self.arm.set_torque(True, gripper_goal=self._cmd_gripper)
                 self._torque = True
             if last is not None:
                 self.arm.write_joints(last)
