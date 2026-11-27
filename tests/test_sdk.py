@@ -254,3 +254,13 @@ def test_sdk_context_managers_close(live):
     with Cameras(url) as c:
         c.names()
     assert c._http.is_closed
+
+
+def test_sdk_resume_refused_for_agent_clients(live):
+    url, app = live
+    Robot(url, client="cli").stop()
+    with pytest.raises(OrahError, match="only the operator can resume"):
+        Robot(url, client="code").resume()
+    assert app.state.ctl.stop_latched
+    Robot(url, client="cli").resume()
+    assert not app.state.ctl.stop_latched
