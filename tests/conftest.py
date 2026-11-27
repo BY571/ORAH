@@ -3,6 +3,28 @@ import pytest
 from orah.backends.fake import FakeArm, FakeCamera
 from orah.config import OrahConfig
 
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path_factory, monkeypatch):
+    """No test reads the user's config, writes the user's data dir or reaches a real orahd:
+    ORAH_CONFIG names a missing file, ORAH_DATA_DIR a temp dir, ORAH_URL a closed port.
+    Tests that need their own set them again with monkeypatch."""
+    base = tmp_path_factory.mktemp("orah-isolated")
+    monkeypatch.setenv("ORAH_CONFIG", str(base / "missing-config.yaml"))
+    monkeypatch.setenv("ORAH_DATA_DIR", str(base / "data"))
+    monkeypatch.setenv("ORAH_URL", f"http://127.0.0.1:{_closed_port()}")
+    for name in ("ORAH_RUN_ID", "ORAH_CLIENT", "ORAH_FAKE_FAIL_CONNECT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _closed_port() -> int:
+    import socket
+
+    with socket.socket() as s:  # bound then closed: nothing listens there afterwards
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 DAEMON_HOME = {
     "shoulder_pan": 0.0,
     "shoulder_lift": -60.0,
