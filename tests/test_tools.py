@@ -69,6 +69,7 @@ class FakeCams:
 class FakeSession:
     def __init__(self, result=None):
         self.result = result or ExecResult("hi\n", None)
+        self.timeout_s = 60.0
         self.calls = []
 
     def run(self, code, timeout_s=None):
@@ -228,3 +229,124 @@ def test_save_note_and_missing_entry(tools):
 
 def test_finish(tools):
     assert "all done" in tools["finish"].handler({"summary": "all done"}).text
+
+
+class _Spy(dict):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.read = set()
+
+    def get(self, k, d=None):
+        self.read.add(k)
+        return super().get(k, d)
+
+    def __getitem__(self, k):
+        self.read.add(k)
+        return super().__getitem__(k)
+
+
+_SAMPLE = {"string": "a", "number": 0.1, "object": {"gripper": 5}, "array": ["wrist"]}
+
+
+def _minimal(schema):
+    return {k: _SAMPLE[schema["properties"][k]["type"]] for k in schema.get("required", [])}
+
+
+def _tool_names():
+    return NAMES
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_minimal_valid_args_succeed(ctx, name):
+    t = {t.name: t for t in build_tools(ctx)}[name]
+    args = _minimal(t.schema)
+    if name == "read_entry":
+        ctx.library.save_note("a", "text", [], None)
+    if name == "move_delta":
+        args = {"dz": 0.01}
+    if name == "save_skill":
+        args = {"name": "a", "code": "def a():\n    pass\n", "description": "d"}
+    r = t.handler(args)
+    assert not r.text.startswith("error"), (name, r.text)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_handler_reads_only_schema_keys(ctx, name):
+    t = {t.name: t for t in build_tools(ctx)}[name]
+    spy = _Spy(_minimal(t.schema))
+    t.handler(spy)
+    assert spy.read <= set(t.schema["properties"]), (name, spy.read)
+
+
+def test_numeric_strings_accepted(ctx, tools):
+    tools["move_to"].handler({"x": "0.2", "y": "0", "z": "0.1"})
+    tools["move_joints"].handler({"joints": {"shoulder_pan": "10"}})
+    assert ctx.robot.calls[0][1][0] == 0.2
+    assert ctx.robot.calls[1][2]["shoulder_pan"] == 10.0
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "nan", "inf", "abc", True])
+def test_non_finite_or_bad_numbers_rejected(ctx, tools, bad):
+    assert tools["gripper"].handler({"opening": bad}).text.startswith("error:")
+    assert tools["move_joints"].handler({"joints": {"gripper": bad}}).text.startswith("error:")
+    assert ctx.robot.calls == []
+
+
+def test_observe_bare_string_and_empty_list(tools):
+    r = tools["observe"].handler({"cameras": "wrist"})
+    assert [n for n, _ in r.images] == ["wrist"]
+    r = tools["observe"].handler({"cameras": []})
+    assert [n for n, _ in r.images] == ["wrist", "overview"]
+
+
+def test_invalid_arguments_marker(ctx, tools):
+    r = tools["home"].handler({"_invalid_arguments": '{"x": '})
+    assert r.text.startswith("error: your arguments were not valid JSON")
+    assert '{"x": ' in r.text and "resend" in r.text
+    assert ctx.robot.calls == []
+
+
+def test_move_delta_needs_an_axis(ctx, tools):
+    r = tools["move_delta"].handler({})
+    assert r.text.startswith("error:") and "dx" in r.text
+    assert ctx.robot.calls == []
+
+
+@pytest.mark.parametrize("name,args", [
+    ("move_to", {"x": 0, "y": 0, "z": 0, "rool": 1}),
+    ("move_delta", {"dz": 0.1, "dq": 1}),
+    ("gripper", {"opening": 5, "speed": 1}),
+    ("home", {"speed": 1}),
+    ("move_joints", {"shoulder_pan": 5}),
+])
+def test_unknown_keys_rejected_naming_allowed(ctx, tools, name, args):
+    r = tools[name].handler(args)
+    assert r.text.startswith("error:") and "allowed" in r.text
+    assert ctx.robot.calls == []
+
+
+def test_stop_is_operator_only_text(tools):
+    d = tools["stop"].description
+    assert d.startswith("After calling this you cannot move again in this run;")
+    assert "call finish" in d
+    assert "you cannot clear this; tell the operator what happened and call finish" in \
+        tools["stop"].handler({}).text
+
+
+def test_stopped_move_says_cannot_clear(ctx, tools):
+    ctx.robot.result = MoveResult("stopped", "x")
+    assert "you cannot clear this; tell the operator what happened and call finish" in \
+        tools["home"].handler({}).text
+
+
+@pytest.mark.parametrize("t", [0, 0.5, 61, -3, "x"])
+def test_run_python_timeout_range(ctx, tools, t):
+    assert tools["run_python"].handler({"code": "1", "timeout_s": t}).text.startswith("error:")
+    assert ctx.session.calls == []
+
+
+def test_no_file_level_noqa():
+    from pathlib import Path
+
+    import orah.tools as m
+    assert "ruff: noqa" not in Path(m.__file__).read_text()
