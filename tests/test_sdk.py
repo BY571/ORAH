@@ -74,6 +74,7 @@ def test_sdk_heartbeat_keeps_long_move_alive(live):
 def test_sdk_without_heartbeat_trips_watchdog(live):
     url, _ = live
     robot = Robot(url, heartbeat_timeout_s=1000.0)  # first beat far too late
+    robot._health_timeout = lambda: None  # no /health value: fallback applies
     r = robot.move_joints(shoulder_pan=60.0)
     assert r.status == "watchdog"
 
@@ -175,3 +176,81 @@ def test_daemon_down_raises_orah_error():
 def test_sdk_bad_joint_name_is_rejected(live):
     url, _ = live
     assert Robot(url).move_joints(bogus=1.0).status == "rejected"
+
+
+def test_sdk_learns_heartbeat_timeout_from_health(live):
+    url, _ = live  # daemon timeout 0.2; SDK fallback would be 1.0 and trip the watchdog
+    robot = Robot(url)
+    r = robot.move_joints(shoulder_pan=60.0)
+    assert r.status == "done", r
+    assert robot._http.get("/health").json()["heartbeat_timeout_s"] == 0.2
+
+
+def test_sdk_fallback_when_health_lacks_field(live):
+    url, _ = live
+    robot = Robot(url, heartbeat_timeout_s=0.3)
+    robot._health_timeout = lambda: None
+    assert robot._heartbeat_interval() == pytest.approx(0.1)
+
+
+def test_sdk_speed_is_keyword_only(live):
+    url, _ = live
+    with pytest.raises(TypeError):
+        Robot(url).move_joints(2.0, shoulder_pan=1.0)
+
+
+@pytest.mark.parametrize("call", [
+    lambda r: r.move_joints(shoulder_pan=float("nan")),
+    lambda r: r.move_to(float("inf"), 0, 0),
+    lambda r: r.move_delta(dz=float("nan")),
+    lambda r: r.gripper(float("inf")),
+    lambda r: r.move_joints(speed=float("nan"), shoulder_pan=1.0),
+])
+def test_sdk_non_finite_rejected_without_daemon_call(call):
+    robot = Robot("http://127.0.0.1:1")  # unreachable: any call would raise OrahError
+    res = call(robot)
+    assert res.status == "rejected" and "non-finite" in res.reason
+
+
+def test_sdk_partial_rpy_is_value_error():
+    with pytest.raises(ValueError):
+        Robot("http://127.0.0.1:1").move_to(0, 0, 0, roll=0.0)
+
+
+def test_sdk_malformed_responses_raise_orah_error(live):
+    url, _ = live
+    robot = Robot(url)
+    robot._http.close()
+    import httpx
+
+    def handler(request):
+        if request.url.path == "/cameras":
+            return httpx.Response(200, text="not json")
+        if request.url.path == "/state":
+            return httpx.Response(200, json={"weird": 1})
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, json={"nostatus": 1})
+
+    transport = httpx.MockTransport(handler)
+    robot._http = httpx.Client(base_url=url, transport=transport)
+    cams = Cameras(url)
+    cams._http = httpx.Client(base_url=url, transport=transport)
+    with pytest.raises(OrahError):
+        cams.names()
+    with pytest.raises(OrahError):
+        robot.joints()
+    with pytest.raises(OrahError):
+        robot.ee_pose()
+    with pytest.raises(OrahError):
+        robot.home()
+
+
+def test_sdk_context_managers_close(live):
+    url, _ = live
+    with Robot(url) as r:
+        r.state()
+    assert r._http.is_closed
+    with Cameras(url) as c:
+        c.names()
+    assert c._http.is_closed

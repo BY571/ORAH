@@ -60,7 +60,7 @@ class SignalArm(FakeArm):
 def test_health(daemon_client):
     r = daemon_client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "moving": False}
+    assert r.json() == {"ok": True, "moving": False, "heartbeat_timeout_s": 5.0}
 
 
 def test_state(daemon_client):
@@ -641,3 +641,7 @@ def test_shutdown_waits_briefly_for_a_grab_before_closing(tmp_path, grab_s):
             assert took < 3.0  # a stuck driver cannot hang shutdown
         cam.release.set()
         t.join(10)
+
+
+def test_health_exposes_heartbeat_timeout(daemon_client):
+    assert daemon_client.get("/health").json()["heartbeat_timeout_s"] == 5.0

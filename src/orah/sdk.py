@@ -5,6 +5,7 @@ code can branch on `result.status`. Transport and protocol errors raise `OrahErr
 Heartbeats are sent from a background thread only while a move call is blocked.
 """
 
+import math
 import os
 import threading
 from contextlib import contextmanager
@@ -21,6 +22,7 @@ __all__ = ["Cameras", "MoveResult", "OrahError", "Robot"]
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_HEARTBEAT_TIMEOUT_S = 1.0
+MAX_HEARTBEAT_INTERVAL_S = 0.25
 
 
 class OrahError(Exception):
@@ -77,8 +79,31 @@ class _Base:
             raise OrahError(f"orahd {method} {path} -> {resp.status_code}: {_detail(resp)}")
         return resp
 
+    def _json(self, method: str, path: str, **kw):
+        resp = self._request(method, path, **kw)
+        try:
+            return resp.json()
+        except ValueError:
+            raise OrahError(f"orahd {method} {path}: response is not JSON") from None
+
     def close(self) -> None:
         self._http.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def _all_finite(x) -> bool:
+    if isinstance(x, dict):
+        return all(_all_finite(v) for v in x.values())
+    if isinstance(x, (list, tuple)):
+        return all(_all_finite(v) for v in x)
+    if isinstance(x, float):
+        return math.isfinite(x)
+    return True
 
 
 def _detail(resp: httpx.Response) -> str:
@@ -110,24 +135,31 @@ class Robot(_Base):
             heartbeat_timeout_s = (
                 cfg.daemon.heartbeat_timeout_s if cfg else DEFAULT_HEARTBEAT_TIMEOUT_S
             )
-        self.heartbeat_timeout_s = heartbeat_timeout_s
+        self.heartbeat_timeout_s = heartbeat_timeout_s  # fallback; /health wins
+        self._daemon_timeout: float | None = None
 
     # ---- reads ----
 
     def state(self) -> dict:
         """joints, ee_pose, moving, torque, stop_latched, stop_reason."""
-        return self._request("GET", "/state", timeout=10.0).json()
+        data = self._json("GET", "/state", timeout=10.0)
+        if not isinstance(data, dict) or "joints" not in data or "ee_pose" not in data:
+            raise OrahError(f"orahd /state: malformed response {str(data)[:200]}")
+        return data
 
     def joints(self) -> dict[str, float]:
         return self.state()["joints"]
 
     def ee_pose(self) -> Pose:
         p = self.state()["ee_pose"]
-        return Pose(tuple(p["xyz"]), tuple(p["rpy"]) if p["rpy"] is not None else None)
+        try:
+            return Pose(tuple(p["xyz"]), tuple(p["rpy"]) if p["rpy"] is not None else None)
+        except (KeyError, TypeError):
+            raise OrahError(f"orahd /state: malformed ee_pose {str(p)[:200]}") from None
 
     # ---- moves (block until finished) ----
 
-    def move_joints(self, speed: float = 1.0, **joints: float) -> MoveResult:
+    def move_joints(self, *, speed: float = 1.0, **joints: float) -> MoveResult:
         return self._move("/move/joints", {"joints": joints, "speed_scale": speed})
 
     def move_to(
@@ -146,7 +178,7 @@ class Robot(_Base):
         if all(v is None for v in rpy):
             rpy_json = None
         elif any(v is None for v in rpy):
-            raise OrahError("give all of roll, pitch, yaw, or none of them")
+            raise ValueError("give all of roll, pitch, yaw, or none of them")
         else:
             rpy_json = [roll, pitch, yaw]
         return self._move(
@@ -186,10 +218,23 @@ class Robot(_Base):
 
     # ---- internals ----
 
+    def _health_timeout(self) -> float | None:
+        """The daemon's heartbeat timeout from /health, None when unavailable."""
+        try:
+            t = self._json("GET", "/health", timeout=5.0).get("heartbeat_timeout_s")
+        except (OrahError, AttributeError):
+            return None
+        return float(t) if isinstance(t, (int, float)) and t > 0 else None
+
+    def _heartbeat_interval(self) -> float:
+        if self._daemon_timeout is None:
+            self._daemon_timeout = self._health_timeout() or self.heartbeat_timeout_s
+        return min(self._daemon_timeout / 3, MAX_HEARTBEAT_INTERVAL_S)
+
     @contextmanager
     def _heartbeats(self):
         done = threading.Event()
-        interval = self.heartbeat_timeout_s / 3
+        interval = self._heartbeat_interval()
 
         def beat():
             while not done.wait(interval):
@@ -207,13 +252,18 @@ class Robot(_Base):
             t.join(2.0)
 
     def _move(self, path: str, body: dict | None) -> MoveResult:
+        if body is not None and not _all_finite(body):
+            return MoveResult("rejected", "non-finite value (nan or inf) in move arguments")
         with self._heartbeats():
-            data = self._request("POST", path, json=body).json()
-        return MoveResult(
-            status=data["status"],
-            reason=data.get("reason", ""),
-            final_joints=data.get("final_joints", {}),
-        )
+            data = self._json("POST", path, json=body)
+        try:
+            return MoveResult(
+                status=data["status"],
+                reason=data.get("reason", ""),
+                final_joints=data.get("final_joints", {}),
+            )
+        except (KeyError, TypeError, AttributeError):
+            raise OrahError(f"orahd {path}: malformed move result {str(data)[:200]}") from None
 
 
 class Cameras(_Base):
@@ -221,7 +271,11 @@ class Cameras(_Base):
         super().__init__(url, run_id, client, timeout=15.0)
 
     def names(self) -> list[str]:
-        return list(self._request("GET", "/cameras").json()["cameras"])
+        data = self._json("GET", "/cameras")
+        try:
+            return list(data["cameras"])
+        except (KeyError, TypeError):
+            raise OrahError(f"orahd /cameras: malformed response {str(data)[:200]}") from None
 
     def grab(self, name: str) -> np.ndarray:
         """One RGB frame (H, W, 3) uint8."""
