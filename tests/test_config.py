@@ -33,19 +33,19 @@ def test_unknown_default_agent_errors(tmp_path):
 
 def test_api_agent_requires_key_env(tmp_path):
     p = _write(tmp_path, lambda r: r["agents"]["claude"].pop("key_env"))
-    with pytest.raises(ConfigError, match="agents.claude"):
+    with pytest.raises(ConfigError, match=r"agents\.claude.*key_env"):
         load_config(p)
 
 
 def test_local_agent_requires_endpoint(tmp_path):
     p = _write(tmp_path, lambda r: r["agents"]["qwen-spark"].pop("endpoint"))
-    with pytest.raises(ConfigError, match="agents.qwen-spark"):
+    with pytest.raises(ConfigError, match=r"agents\.qwen-spark.*endpoint"):
         load_config(p)
 
 
 def test_workspace_box_min_lt_max(tmp_path):
     p = _write(tmp_path, lambda r: r["robot"]["workspace"].update(x=[0.3, 0.1]))
-    with pytest.raises(ConfigError, match=r"robot\.workspace.*x"):
+    with pytest.raises(ConfigError, match=r"robot\.workspace\.x"):
         load_config(p)
 
 

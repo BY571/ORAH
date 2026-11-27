@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from orah import paths
 
@@ -40,13 +40,12 @@ class WorkspaceBox(_Model):
     y: tuple[float, float]
     z: tuple[float, float]
 
-    @model_validator(mode="after")
-    def _check(self) -> "WorkspaceBox":
-        for axis in ("x", "y", "z"):
-            lo, hi = getattr(self, axis)
-            if lo >= hi:
-                raise ValueError(f"workspace.{axis}: min must be less than max, got {(lo, hi)}")
-        return self
+    @field_validator("x", "y", "z")
+    @classmethod
+    def _min_lt_max(cls, v: tuple[float, float]) -> tuple[float, float]:
+        if v[0] >= v[1]:
+            raise ValueError(f"min must be less than max, got {v}")
+        return v
 
 
 class RobotCfg(_Model):
@@ -115,6 +114,8 @@ def load_config(path: Path | None = None) -> OrahConfig:
         raw = yaml.safe_load(path.read_text())
     except FileNotFoundError:
         raise ConfigError(f"config file not found: {path}") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
     except yaml.YAMLError as exc:
         raise ConfigError(f"invalid YAML in {path}: {exc}") from None
     if not isinstance(raw, dict):
