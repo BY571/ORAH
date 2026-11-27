@@ -320,6 +320,34 @@ def test_backend_error_mid_move_holds_and_returns_error(kin):
     assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"  # the slot was released
 
 
+class ReadFailArm(SignalArm):
+    """read_joints raises once armed (the bus drops between two moves)."""
+
+    fail_reads = 0
+
+    def read_joints(self):
+        if self.fail_reads:
+            self.fail_reads -= 1
+            raise OSError("serial read failed")
+        return super().read_joints()
+
+
+def test_backend_read_failure_before_planning_is_an_error_result(kin):
+    arm = ReadFailArm(initial=HOME)
+    arm.connect()
+    cfg = _cfg()
+    ctl = MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0,
+                           tick_s=TICK)
+    writes = len(arm.history)
+    arm.fail_reads = 1
+    res = ctl.move_joints({"shoulder_pan": 10.0})
+    assert res.status == "error"
+    assert "serial read failed" in res.reason and "nothing was written" in res.reason
+    assert len(arm.history) == writes
+    assert ctl.moving is False
+    assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"  # the slot was released
+
+
 def test_relax_disables_torque(kin):
     arm, ctl = _make(kin)
     assert ctl.move_joints({"shoulder_pan": 1.0}).status == "done"

@@ -20,7 +20,8 @@ Moves run in the caller's thread (the daemon uses worker threads); `stop`, `rela
 - From a start outside the envelope only recovery paths are allowed (see
   `Envelope.check_path`), at no more than RECOVERY_SPEED_SCALE.
 - A backend exception mid move (a failing bus) is caught: the controller writes a hold at
-  the last commanded waypoint (best effort) and the move returns status "error".
+  the last commanded waypoint (best effort) and the move returns status "error". A read
+  failure before planning returns "error" too, with nothing written.
 - Torque is enabled when the controller is created; only `relax()` disables it. A move
   enables it again only when it is off (after relax), never while it is on: re-enabling
   re-aligns the arm goals with the present (gravity-sagged) pose.
@@ -309,7 +310,7 @@ class MotionController:
         self, make_goal: Callable[[dict[str, float]], dict[str, float]], speed_scale: float
     ) -> MoveResult:
         if not self._slot.acquire(blocking=False):
-            return MoveResult("rejected", "busy", self._read())
+            return MoveResult("rejected", "busy", self._read_or({}))
         try:
             with self._state:
                 if self._halted:  # latched: nothing is planned or written
@@ -321,8 +322,12 @@ class MotionController:
                     self._idle.clear()
                     self._last_beat = time.monotonic()  # the watchdog counts from here
             if latched is not None:
-                return MoveResult("stopped", latched, self._read())
-            current = self._read()
+                return MoveResult("stopped", latched, self._read_or({}))
+            try:
+                current = self._read()
+            except Exception as exc:  # noqa: BLE001 - a bus failure is a result, not a 500
+                return MoveResult("error", f"arm backend error reading the joints before the "
+                                  f"move: {type(exc).__name__}: {exc}; nothing was written", {})
             with self._state:
                 torque_on = self._torque
             if not torque_on or self._cmd_gripper is None:
