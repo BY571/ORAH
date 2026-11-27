@@ -80,3 +80,82 @@ def test_concurrent_log_event_lines_intact(tmp_path):
     [t.join() for t in ts]
     evs = lines(tmp_path / rid / "events.jsonl")
     assert len(evs) == 400
+
+
+def test_concurrent_events_each_exactly_once(tmp_path):
+    log = RunLogger(tmp_path)
+    rid = log.start_run("t", "a", "c")
+
+    def work(i):
+        for j in range(100):
+            log.log_event("e", {"i": i, "j": j, "pad": "y" * 5000}, rid)
+
+    ts = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    seen = [(e["payload"]["i"], e["payload"]["j"]) for e in lines(tmp_path / rid / "events.jsonl")]
+    assert sorted(seen) == [(i, j) for i in range(8) for j in range(100)]
+
+
+def test_concurrent_frames_unique_files(tmp_path):
+    log = RunLogger(tmp_path)
+    rid = log.start_run("t", "a", "c")
+    img = np.zeros((8, 8, 3), np.uint8)
+    out, mu = [], threading.Lock()
+
+    def work():
+        for _ in range(30):
+            r = log.log_frame("cam", img, rid)
+            with mu:
+                out.append(r)
+
+    ts = [threading.Thread(target=work) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(set(out)) == 240
+    assert len(list((tmp_path / rid / "frames").glob("*.jpg"))) == 240
+
+
+def test_session_frames_logged_and_not_overwritten_across_instances(tmp_path):
+    img = np.zeros((8, 8, 3), np.uint8)
+    a = RunLogger(tmp_path).log_frame("cam", img, None)
+    b = RunLogger(tmp_path).log_frame("cam", img, None)
+    assert a != b and a.startswith("session/frames/")
+    assert (tmp_path / a).exists() and (tmp_path / b).exists()
+    evs = [e for f in (tmp_path / "session").glob("*.jsonl") for e in lines(f)]
+    assert [e["payload"]["path"] for e in evs if e["kind"] == "frame"] == [a, b]
+
+
+def test_run_frames_not_overwritten_across_instances(tmp_path):
+    img = np.zeros((8, 8, 3), np.uint8)
+    rid = RunLogger(tmp_path).start_run("t", "a", "c")
+    a = RunLogger(tmp_path).log_frame("cam", img, rid)
+    b = RunLogger(tmp_path).log_frame("cam", img, rid)
+    assert a != b
+
+
+def test_state_without_run_goes_to_session(tmp_path):
+    log = RunLogger(tmp_path)
+    log.log_state({"j": 1.0}, None)
+    files = list((tmp_path / "session").glob("state-*.jsonl"))
+    assert len(files) == 1 and lines(files[0])[0]["joints"] == {"j": 1.0}
+
+
+def test_bad_run_ids_rejected(tmp_path):
+    import pytest
+
+    log = RunLogger(tmp_path)
+    img = np.zeros((8, 8, 3), np.uint8)
+    for bad in ["../evil", "20240101-000000-abcdef", "x/y", ""]:
+        # "" is falsy-but-not-None: must not silently go to session
+        for call in (
+            lambda bad=bad: log.log_event("k", {}, bad),
+            lambda bad=bad: log.log_state({}, bad),
+            lambda bad=bad: log.log_frame("c", img, bad),
+            lambda bad=bad: log.set_verdict(bad, {}),
+            lambda bad=bad: log.end_run(bad),
+        ):
+            with pytest.raises(ValueError):
+                call()
+    assert not (tmp_path.parent / "evil").exists()
+    assert not (tmp_path / "20240101-000000-abcdef").exists()

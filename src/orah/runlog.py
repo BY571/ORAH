@@ -1,6 +1,8 @@
 """Per-run logging for the daemon: events, state, frames, verdicts."""
 
 import json
+import os
+import re
 import secrets
 import threading
 from datetime import datetime
@@ -8,6 +10,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+_RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 
 
 class RunLogger:
@@ -18,8 +22,16 @@ class RunLogger:
         self._seq: dict[str, int] = {}
 
     def _dir(self, run_id: str | None) -> Path:
-        d = self.runs_dir / (run_id if run_id else "session")
-        d.mkdir(parents=True, exist_ok=True)
+        """Run folder for a valid, existing run id; the session folder for None."""
+        if run_id is None:
+            d = self.runs_dir / "session"
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+            raise ValueError(f"invalid run id: {run_id!r}")
+        d = self.runs_dir / run_id
+        if not d.is_dir():
+            raise ValueError(f"unknown run id: {run_id}")
         return d
 
     def _append(self, path: Path, obj: dict) -> None:
@@ -28,8 +40,11 @@ class RunLogger:
             f.write(line)
 
     def _write_json(self, path: Path, obj: dict) -> None:
+        """Atomic replace so readers never see a half-written file."""
         with self._lock:
-            path.write_text(json.dumps(obj, indent=2, default=str))
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(obj, indent=2, default=str))
+            os.replace(tmp, path)
 
     def start_run(self, task: str, agent: str, client: str) -> str:
         with self._lock:
@@ -48,7 +63,7 @@ class RunLogger:
 
     def end_run(self, run_id: str, verdict: dict | None = None) -> None:
         with self._lock:
-            meta_path = self.runs_dir / run_id / "meta.json"
+            meta_path = self._dir(run_id) / "meta.json"
             meta = json.loads(meta_path.read_text())
             meta["ended"] = datetime.now().isoformat()
             if verdict is not None:
@@ -73,26 +88,34 @@ class RunLogger:
         self._append(path, ev)
 
     def log_state(self, joints: dict, run_id: str | None) -> None:
-        if run_id is None:
-            return
-        self._append(
-            self._dir(run_id) / "state.jsonl",
-            {"t": datetime.now().isoformat(), "joints": joints},
-        )
+        d = self._dir(run_id)
+        name = "state.jsonl" if run_id else f"state-{datetime.now():%Y-%m-%d}.jsonl"
+        self._append(d / name, {"t": datetime.now().isoformat(), "joints": joints})
 
     def log_frame(self, camera: str, image: np.ndarray, run_id: str | None) -> str:
-        """Save an RGB image as JPEG; returns path relative to the run folder."""
+        """Save an RGB image as JPEG and log a "frame" event.
+
+        Returns the path relative to the run folder (`frames/<seq>_<camera>.jpg`),
+        or, when run_id is None, relative to runs_dir (`session/frames/...`).
+        The same path is stored in the frame event.
+        """
+        d = self._dir(run_id)
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+        if not ok:
+            raise ValueError("JPEG encoding failed")
+        frames = d / "frames"
         with self._lock:
-            key = run_id or "session"
-            seq = self._seq.get(key, 0)
+            frames.mkdir(exist_ok=True)
+            key = str(d)
+            if key not in self._seq:  # seed from disk so restarts never overwrite
+                self._seq[key] = 1 + max(
+                    (int(f.name.split("_", 1)[0]) for f in frames.glob("[0-9]*_*.jpg")),
+                    default=-1,
+                )
+            seq = self._seq[key]
             self._seq[key] = seq + 1
-            rel = f"frames/{seq:06d}_{camera}.jpg"
-            path = self._dir(run_id) / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
-            if not ok:
-                raise ValueError("JPEG encoding failed")
-            path.write_bytes(buf.tobytes())
-        if run_id is not None:
-            self.log_event("frame", {"camera": camera, "path": rel}, run_id)
+            name = f"{seq:06d}_{camera}.jpg"
+            (frames / name).write_bytes(buf.tobytes())
+        rel = f"frames/{name}" if run_id else f"session/frames/{name}"
+        self.log_event("frame", {"camera": camera, "path": rel}, run_id)
         return rel
