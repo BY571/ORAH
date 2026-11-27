@@ -2,7 +2,7 @@
 
 Names, schemas and descriptions here are what models see. Handlers never raise: any failure
 becomes `ToolResult(text="error: ...")`. There is deliberately no resume tool (R31): only the
-operator clears a stop, with `orah resume`.
+operator clears a stop.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ __all__ = ["Tool", "ToolContext", "ToolResult", "build_tools"]
 
 RESUME_HINT = (
     "you cannot clear this; tell the operator what happened and call finish "
-    "(the operator may run `orah resume`)"
+    "(the operator must resume the arm)"
 )
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 SAFETY = (
@@ -308,7 +308,7 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          _schema({}), home),
         ("stop", ("After calling this you cannot move again in this run; use it only to halt "
                   "something unsafe, then call finish. It halts the arm immediately and holds "
-                  "with torque on; only the operator can clear it (`orah resume`)."),
+                  "with torque on; only the operator can clear it."),
          _schema({}), stop),
         ("run_python", ("Run Python in a persistent session: variables survive between calls. "
          "Preloaded: `robot` (move_to, move_joints, gripper, ...), `cams` (grab, grab_all), "

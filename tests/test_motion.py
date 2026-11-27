@@ -181,7 +181,7 @@ def test_stop_between_moves_blocks_next_move(kin, call):
     assert arm.history == []
     res = call(ctl)
     assert res.status == "stopped"
-    assert "orah resume" in res.reason
+    assert "the operator must resume the arm" in res.reason
     assert res.final_joints == HOME
     assert arm.history == []
     ctl.resume()
@@ -460,7 +460,7 @@ def test_state_reports_stop_latch_and_reason(kin):
     ctl.stop()
     s = ctl.state()
     assert ctl.stop_latched is True
-    assert s["stop_latched"] is True and "orah resume" in s["stop_reason"]
+    assert s["stop_latched"] is True and "operator must resume" in s["stop_reason"]
     ctl.resume()
     assert ctl.stop_latched is False and ctl.state()["stop_reason"] is None
     _arm, ctl = _make(kin, timeout=0.1)
@@ -518,7 +518,7 @@ def test_recovery_move_getting_worse_rejected(kin):
     assert res.status == "rejected"
     assert res.reason.startswith("arm is outside the safe envelope (elbow_flex 99.0 > 96.8)")
     assert "home()" in res.reason
-    assert "run `orah relax`, move it by hand into the workspace, then `orah resume`" in res.reason
+    assert "ask the operator to relax the arm, move it by hand into the workspace" in res.reason
     assert arm.history == []
 
 
@@ -585,7 +585,7 @@ def test_watchdog_trip_latches_until_resume(kin):
     n = len(arm.history)
     res = ctl.move_joints({"shoulder_pan": 1.0})
     assert res.status == "stopped"
-    assert "watchdog" in res.reason and "orah resume" in res.reason
+    assert "watchdog" in res.reason and "operator must resume" in res.reason
     assert len(arm.history) == n
     ctl.resume()
     ctl.heartbeat()

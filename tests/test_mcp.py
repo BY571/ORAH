@@ -174,7 +174,7 @@ def test_start_run_refused_while_stop_latched(ctx, live_daemon):
     ctx.robot.stop()
     res = call(build_server(ctx), "start_run", {"task": "x"})
     assert res.is_error
-    assert "the arm is stopped" in text_of(res) and "orah resume" in text_of(res)
+    assert "the arm is stopped" in text_of(res) and "operator must resume the arm" in text_of(res) and "orah resume" not in text_of(res)
     assert ctx.run_id is None and app.state.runs.active_run() is None
     assert app.state.ctl.stop_latched
 

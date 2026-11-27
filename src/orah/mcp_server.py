@@ -117,7 +117,7 @@ def build_server(ctx: ToolContext) -> Server:
             if st.get("stop_latched"):  # R35: /runs would auto-resume; only the operator may
                 return ToolResult(
                     f"error: the arm is stopped (by {st.get('latched_by') or 'unknown'}); "
-                    "ask the operator to run `orah resume`, then start a run")
+                    "the operator must resume the arm, then start a run")
             run_id = ctx.robot.start_run(task, agent="mcp")
             ctx.cams.run_id = run_id
             ctx.run_id = run_id

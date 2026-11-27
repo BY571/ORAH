@@ -21,6 +21,12 @@ MAX_WAYPOINTS = 20000  # plan() refuses moves that would need more
 RECOVERY_SPEED_SCALE = 0.25  # speed cap for a recovery move (applied by the controller)
 
 
+# agent facing: names no operator command (R45)
+RECOVERY_HEAD = (
+    "arm is outside the safe envelope ({desc}): ask the operator to relax the arm, move it by "
+    "hand into the workspace and resume it; or call home()"
+)
+
 class SafetyViolation(Exception):
     def __init__(self, reason: str, waypoint_index: int = 0):
         super().__init__(f"{reason} (waypoint {waypoint_index})")
@@ -150,10 +156,7 @@ class Envelope:
     ) -> None:
         if all(wp.get(n) == start[n] for wp in waypoints for n in ARM_JOINTS):
             return  # gripper only: the arm does not move
-        head = (
-            f"arm is outside the safe envelope ({desc}): run `orah relax`, move it by hand "
-            "into the workspace, then `orah resume`; or call home()"
-        )
+        head = RECOVERY_HEAD.format(desc=desc)
         prev = {k: d for k, (d, _) in self.deficits(start).items()}
         clean = {k for k, d in prev.items() if d == 0.0}
         for i, wp in enumerate(waypoints):

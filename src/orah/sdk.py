@@ -52,10 +52,13 @@ def _default_url() -> str:
 
 
 class _Base:
-    def __init__(self, url: str | None, run_id: str | None, client: str, timeout: float | None):
+    def __init__(
+        self, url: str | None, run_id: str | None, client: str | None, timeout: float | None
+    ):
         self.url = (url or _default_url()).rstrip("/")
         self.run_id = run_id if run_id is not None else os.environ.get("ORAH_RUN_ID")
-        self.client = client
+        # the code kernel sets ORAH_CLIENT=code, so a Robot() built by agent code is an agent
+        self.client = client or os.environ.get("ORAH_CLIENT") or "sdk"
         # Plain client: no Origin header is ever sent (orahd refuses any), Host is the loopback URL.
         self._http = httpx.Client(base_url=self.url, timeout=timeout)
 
@@ -126,7 +129,7 @@ class Robot(_Base):
         self,
         url: str | None = None,
         run_id: str | None = None,
-        client: str = "sdk",
+        client: str | None = None,
         heartbeat_timeout_s: float | None = None,
     ):
         super().__init__(url, run_id, client, timeout=None)
@@ -289,7 +292,9 @@ class Robot(_Base):
 
 
 class Cameras(_Base):
-    def __init__(self, url: str | None = None, run_id: str | None = None, client: str = "sdk"):
+    def __init__(
+        self, url: str | None = None, run_id: str | None = None, client: str | None = None
+    ):
         super().__init__(url, run_id, client, timeout=15.0)
 
     def names(self) -> list[str]:

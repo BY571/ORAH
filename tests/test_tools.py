@@ -198,12 +198,12 @@ def test_rejected_move_is_text_with_reason(ctx, tools):
 def test_stopped_tells_operator_resume(ctx, tools, status):
     ctx.robot.result = MoveResult(status, "stop requested")
     t = tools["home"].handler({}).text
-    assert "orah resume" in t and "stop requested" in t
+    assert "operator must resume the arm" in t and "stop requested" in t
 
 
 def test_stop_calls_robot(ctx, tools):
     r = tools["stop"].handler({})
-    assert ctx.robot.calls[0][0] == "stop" and "orah resume" in r.text
+    assert ctx.robot.calls[0][0] == "stop" and "operator must resume the arm" in r.text
 
 
 def test_save_skill_and_read_and_search(ctx, tools):
@@ -369,3 +369,24 @@ def test_run_python_description_mentions_move_timeout(tools):
     d = tools["run_python"].description
     assert "timeout_s long enough for its moves" in d and "timeout stops the arm" in d
     assert "default 60 s" in d and "max 600 s" in d
+
+
+def test_agent_facing_texts_never_name_operator_commands():
+    # R45: an agent that reads `orah resume` may run it through a shell tool
+    from orah import motion, safety, session, tools
+
+    texts = [motion.LATCHED, motion.LATCHED_WATCHDOG, motion.OPERATOR_ONLY_RESUME,
+             *motion._REASONS.values(), tools.RESUME_HINT, session.OPERATOR_STOPPED,
+             safety.RECOVERY_HEAD]
+    ctx_tools = {t.name: t for t in build_tools(_ctx_for_texts())}
+    texts.append(ctx_tools["stop"].description)
+    for text in texts:
+        assert "orah resume" not in text and "orah relax" not in text, text
+    for text in (motion.LATCHED, motion.LATCHED_WATCHDOG, tools.RESUME_HINT,
+                 session.OPERATOR_STOPPED):
+        assert "the operator must resume the arm" in text, text
+
+
+def _ctx_for_texts():
+    return ToolContext(robot=None, cams=None, session=None, library=None,
+                       cfg=daemon_config(), run_id=None)

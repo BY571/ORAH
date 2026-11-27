@@ -143,7 +143,19 @@ If `orah` is not on the PATH that Claude Code sees, use the full path to it, for
 
 The explore and inference phases belong to `orah run` and the dashboard. An MCP client works in one continuous session.
 
-If the arm is stopped, `start_run` refuses until you run `orah resume`. The client cannot clear a stop (see below).
+If the arm is stopped, `start_run` refuses until you run `orah resume`. The client cannot clear a stop through ORAH's tools (see below).
+
+Claude Code also has a shell tool, and an agent that learns the command could run `orah resume` or `orah relax` itself. ORAH's texts to the agent never name those commands, but add deny rules too. In `.claude/settings.json` of the project you run Claude Code in (or in `~/.claude/settings.json`):
+
+```json
+{
+  "permissions": {
+    "deny": ["Bash(orah resume:*)", "Bash(orah relax:*)"]
+  }
+}
+```
+
+Do the same in any other client that gives the agent a shell.
 
 ## Safety
 
@@ -152,7 +164,7 @@ Read this before you let an agent move a real arm.
 **Stop, hold, relax.**
 - **Stop** halts the arm at once and holds it with torque on, where it stopped. It stays latched. `orah stop`, the dashboard's Stop button and the agent's `stop` tool all do this.
 - **Relax** turns torque off and the arm goes limp. Support the arm by hand first. `orah relax`. Relax also latches the stop, so run `orah resume` before the next move.
-- **Resume** clears a stop so moves are accepted again. Only you can do it: `orah resume`, or Resume in the dashboard. The agent cannot. The agent's `stop` tool tells the model it cannot clear the stop, and the run pauses until you resume. (A timeout of the agent's own `run_python` also stops the arm, but the code session clears that stop itself before the next cell; your stops are never cleared that way.)
+- **Resume** clears a stop so moves are accepted again. Only you can do it: `orah resume`, or Resume in the dashboard. The agent cannot. The agent's `stop` tool tells the model it cannot clear the stop, and the run pauses until you resume. Agent clients (the code session, ORAH's loop, MCP) get refused when they try to resume or to start a new run while the arm is stopped; a run started by you (`orah run`, the dashboard, the CLI) is refused too until you resume. Texts sent to the agent say only that the operator must resume the arm, never the command. If the agent has a shell (Claude Code, Codex), deny `orah resume` and `orah relax` in its permissions (see the MCP section). (A timeout of the agent's own `run_python` also stops the arm, but the code session clears that stop itself before the next cell; your stops are never cleared that way.)
 - When `orahd` exits, it leaves the arm holding with torque on: the motors keep holding after the process is gone. It does not drop the arm. If you want it limp, run `orah relax` before stopping `orahd` (or cut power).
 
 **Checks on every move.** Rejected before anything moves, with a reason:

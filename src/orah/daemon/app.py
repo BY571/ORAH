@@ -344,8 +344,15 @@ def create_app(
 
     @app.post("/runs")
     def start_run(req: RunReq, ctx: RunCtx) -> dict:
+        agent = ctx.client in AGENT_CLIENTS or req.client in AGENT_CLIENTS
+        latched_by = ctl.latched_by
+        if agent and ctl.stop_latched:  # R45: only an operator's run start clears a stop
+            detail = f"the arm is stopped (by {latched_by or 'unknown'}); the operator must resume"
+            best_effort("request", {**ctx.request, "refused": detail}, ctx.run_id)
+            raise HTTPException(409, detail)
         run_id = runs.start_run(req.task, req.agent, req.client)
-        ctl.resume()  # a new run starts with the stop latch cleared (R17)
+        if not agent:
+            ctl.resume()  # an operator's new run starts with the stop latch cleared (R17)
         best_effort("request", ctx.request, run_id)
         best_effort("run_start", {"task": req.task, "agent": req.agent, "client": req.client},
                     run_id)

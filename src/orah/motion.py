@@ -44,11 +44,14 @@ STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
 # Clients that run agent code: they may resume only their own stop (by stop_id), never a
 # latch someone else set (R31).
 AGENT_CLIENTS = frozenset({"code-session", "code", "agent", "mcp"})
-OPERATOR_ONLY_RESUME = "only the operator can resume: run `orah resume`"
-LATCHED = "stop is latched: run `orah resume` to move again"
+# Texts that reach agent clients never name the operator's commands (R45): an agent with a
+# shell tool would otherwise run `orah resume` itself.
+MUST_RESUME = "the operator must resume the arm"
+OPERATOR_ONLY_RESUME = "only the operator can resume the arm"
+LATCHED = f"stop is latched: {MUST_RESUME} before it can move again"
 LATCHED_WATCHDOG = (
     "the motion watchdog tripped (no heartbeat while moving) and latched the stop: "
-    "run `orah resume` to move again"
+    f"{MUST_RESUME} before it can move again"
 )
 
 Status = Literal["done", "stopped", "rejected", "watchdog"]
@@ -408,7 +411,6 @@ class MotionController:
 _REASONS: dict[str, str] = {
     "done": "",
     "stopped": "stop requested; the arm holds at the last commanded waypoint (torque on)",
-    "watchdog": "no heartbeat while moving; the arm holds at the last commanded waypoint (torque on) "
-    "and the "
-    "stop is latched: run `orah resume` to move again",
+    "watchdog": "no heartbeat while moving; the arm holds at the last commanded waypoint "
+    f"(torque on) and the stop is latched: {MUST_RESUME} before it can move again",
 }

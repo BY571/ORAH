@@ -199,6 +199,28 @@ def test_new_run_auto_resumes(daemon_client):
     assert c.post("/move/joints", json={"joints": NEAR}).json()["status"] == "done"
 
 
+@pytest.mark.parametrize("client", ["code-session", "code", "agent", "mcp"])
+def test_agent_client_cannot_start_a_run_over_an_operator_stop(daemon_client, client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/runs", json={"task": "t", "agent": "a", "client": client},
+               headers={"X-Orah-Client": client})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the arm is stopped (by cli); the operator must resume"
+    assert c.get("/state").json()["stop_latched"] is True
+    assert not list((c.app.state.runs.runs_dir).glob("*/meta.json"))  # no run was opened
+
+
+@pytest.mark.parametrize("client", ["cli", "dashboard", "sdk"])
+def test_operator_client_run_start_auto_resumes(daemon_client, client):
+    c = daemon_client
+    c.post("/stop", headers={"X-Orah-Client": "cli"})
+    r = c.post("/runs", json={"task": "t", "agent": "a", "client": client},
+               headers={"X-Orah-Client": client})
+    assert r.status_code == 200
+    assert c.get("/state").json()["stop_latched"] is False
+
+
 def test_relax_and_heartbeat(daemon_client):
     c = daemon_client
     assert c.post("/heartbeat").json() == {"ok": True}
@@ -688,7 +710,7 @@ def test_agent_clients_cannot_resume_unconditionally(daemon_client, client):
     c.post("/stop", headers={"X-Orah-Client": "cli"})
     r = c.post("/resume", headers={"X-Orah-Client": client})
     assert r.status_code == 403
-    assert "only the operator can resume: run `orah resume`" in r.json()["detail"]
+    assert "only the operator can resume the arm" in r.json()["detail"]
     assert c.get("/state").json()["stop_latched"] is True
 
 
