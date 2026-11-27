@@ -160,7 +160,7 @@ Read this before you let an agent move a real arm.
 - table clearance;
 - your workspace box.
 
-Capped, never rejected: joint speed (`max_joint_speed_dps`) and gripper tip speed (`max_ee_speed_mps`). The planner slows a move so neither is exceeded. A start outside the envelope is allowed only on a path that moves back toward it, at reduced speed.
+Capped, never rejected: joint speed (`max_joint_speed_dps`) and gripper tip speed (`max_ee_speed_mps`). The planner slows a move so neither is exceeded. Because of the caps, low speed settings and recovery moves near the table can take tens of seconds or minutes. Code run through `run_python` that moves the arm should pass a `timeout_s` long enough for its moves, because a cell timeout stops the arm. A start outside the envelope is allowed only on a path that moves back toward it, at reduced speed.
 
 **Watchdog.** Clients send heartbeats while a move is running. If they stop (a crashed client, a dropped connection), the arm stops and the stop latches until you resume. The timeout is `daemon.heartbeat_timeout_s`.
 
