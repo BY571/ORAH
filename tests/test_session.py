@@ -391,20 +391,19 @@ def test_kernel_stop_over_operator_latch_cannot_resume_it(live_daemon, session):
 def test_concurrent_runs_are_serialised(session):
     import threading
 
+    code = "import time; t0 = time.monotonic(); time.sleep(0.5); print(t0, time.monotonic())"
     out = {}
 
     def go(i):
-        t0 = time.monotonic()
-        out[i] = (session.run(f"import time; time.sleep(0.6); {i}"), t0, time.monotonic())
+        out[i] = session.run(code)
 
     ts = [threading.Thread(target=go, args=(i,)) for i in (1, 2)]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
-    assert {out[i][0].stdout.strip() for i in out} == {"1", "2"}
-    spans = sorted((a, b) for _, a, b in out.values())
-    assert spans[1][1] - spans[0][0] >= 1.1  # second call waited for the first
+    spans = sorted(tuple(float(x) for x in r.stdout.split()) for r in out.values())
+    assert len(spans) == 2 and spans[0][1] <= spans[1][0]  # executions do not overlap
 
 
 def test_set_run_id_restarts_kernel_in_run_workdir(session, data_dir):

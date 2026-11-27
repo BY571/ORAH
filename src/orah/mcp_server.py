@@ -80,9 +80,14 @@ def _clear_run(ctx: ToolContext) -> None:
 
 
 def finish_run(ctx: ToolContext) -> None:
-    """On disconnect or exit with a run open: stop the arm, end the run, all best effort."""
-    run_id = ctx.run_id
-    if not run_id:
+    """Exit cleanup, bounded (about 25 s worst case): kill the kernel first so no cell keeps
+    running or moving the arm, then, if a run is open, stop the arm and end the run (10 s
+    timeout each), all best effort. Never restarts a kernel."""
+    try:
+        ctx.session.shutdown()  # lock-free, interrupts any cell in progress
+    except Exception as exc:  # noqa: BLE001
+        log(f"orah mcp: kernel shutdown failed: {exc}")
+    if not ctx.run_id:
         return
     for what, fn in (
         ("stop", ctx.robot.stop),
@@ -91,12 +96,11 @@ def finish_run(ctx: ToolContext) -> None:
     ):
         try:
             fn()
-        except Exception as exc:  # noqa: BLE001 - daemon may be gone; keep going
+        except Exception as exc:  # noqa: BLE001 - daemon may be gone or hung; keep going
             log(f"orah mcp: could not {what} on exit: {exc}")
-    try:
-        _clear_run(ctx)
-    except Exception as exc:  # noqa: BLE001
-        log(f"orah mcp: {exc}")
+    ctx.robot.run_id = None
+    ctx.cams.run_id = None
+    ctx.run_id = None
 
 
 def build_server(ctx: ToolContext) -> Server:

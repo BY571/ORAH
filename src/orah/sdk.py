@@ -207,7 +207,7 @@ class Robot(_Base):
     def start_run(self, task: str, agent: str | None = None) -> str:
         """Open a logged run and send its id with every later request. Returns the run_id."""
         data = self._json("POST", "/runs", json={
-            "task": task, "agent": agent or self.client, "client": self.client})
+            "task": task, "agent": agent or self.client, "client": self.client}, timeout=10.0)
         run_id = data.get("run_id") if isinstance(data, dict) else None
         if not isinstance(run_id, str) or not run_id:
             raise OrahError(f"orahd /runs: malformed response {str(data)[:200]}")
@@ -218,7 +218,8 @@ class Robot(_Base):
         """Close the open run with a verdict and stop sending its id."""
         if not self.run_id:
             raise OrahError("no open run; call start_run first")
-        self._request("POST", f"/runs/{self.run_id}/end", json={"verdict": verdict})
+        self._request("POST", f"/runs/{self.run_id}/end", json={"verdict": verdict},
+                      timeout=10.0)
         self.run_id = None
 
     # ---- control ----

@@ -89,8 +89,7 @@ def mcp(config: Path | None = ConfigOpt) -> None:
         Library(paths.library_dir()), cfg, None,
     )
     def cleanup() -> None:
-        finish_run(ctx)
-        session.shutdown()
+        finish_run(ctx)  # also shuts the session down
 
     def on_sigterm(*_) -> None:
         # raising SystemExit here would hang in asyncio's executor shutdown (a thread is

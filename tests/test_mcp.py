@@ -17,14 +17,21 @@ class FakeSession:
     def __init__(self):
         self.run_id = None
         self.restarts = 0
+        self.fail = False
+        self.shut = False
         self.timeout_s = 60.0
 
     def restart(self):
         self.restarts += 1
 
     def set_run_id(self, run_id):
+        if self.fail:
+            raise RuntimeError("kernel gone")
         self.run_id = run_id
         self.restarts += 1
+
+    def shutdown(self):
+        self.shut = True
 
     def run(self, code, timeout_s=None):
         raise AssertionError("not used")
@@ -47,6 +54,11 @@ def call(server, name, args=None):
 
 def text_of(res):
     return "\n".join(c.text for c in res.content if c.type == "text")
+
+
+@pytest.fixture
+def data_dir_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path / "data"))
 
 
 @pytest.fixture
@@ -170,12 +182,9 @@ def test_start_run_refused_while_stop_latched(ctx, live_daemon):
 def test_end_run_clears_state_even_if_restart_fails(ctx):
     server = build_server(ctx)
     call(server, "start_run", {"task": "a"})
-
-    def boom():
-        raise RuntimeError("kernel gone")
-
-    ctx.session.restart = boom
-    call(server, "end_run", {"solved": False, "note": "n"})
+    ctx.session.fail = True
+    res = call(server, "end_run", {"solved": False, "note": "n"})
+    assert "could not restart" in text_of(res)
     assert ctx.run_id is None and ctx.robot.run_id is None and ctx.cams.run_id is None
 
 
@@ -296,3 +305,42 @@ def test_disconnect_ends_open_run(mcp_env, how):
     verdict = _wait_verdict(app)
     assert verdict and verdict["note"] == "mcp client disconnected"
     assert app.state.ctl.stop_latched
+
+
+def test_exit_cleanup_is_bounded_with_hung_daemon_and_busy_cell(live_daemon, tmp_path, data_dir_env):
+    import os
+    import socket
+    import threading
+    import time
+
+    from orah.mcp_server import finish_run
+    from orah.session import CodeSession
+
+    url, _ = live_daemon
+    hole = socket.socket()
+    hole.bind(("127.0.0.1", 0))
+    hole.listen(8)  # accepts connections, never answers
+    hole_url = f"http://127.0.0.1:{hole.getsockname()[1]}"
+    session = CodeSession(url, None)
+    session.start()
+    try:
+        pid = int(session.run("import os; print(os.getpid())").stdout.strip())
+        ctx = ToolContext(Robot(hole_url, client="mcp"), Cameras(hole_url, client="mcp"),
+                          session, Library(tmp_path / "lib"), daemon_config(), None)
+        ctx.robot.run_id = ctx.cams.run_id = ctx.run_id = "r1"
+        busy = threading.Thread(target=lambda: session.run("import time; time.sleep(120)"))
+        busy.start()
+        time.sleep(1.5)
+        t0 = time.monotonic()
+        finish_run(ctx)
+        took = time.monotonic() - t0
+        busy.join(15)
+        assert took < 25, took
+        assert not busy.is_alive()
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        assert ctx.run_id is None and ctx.robot.run_id is None
+    finally:
+        session.shutdown()
+        hole.close()
+
