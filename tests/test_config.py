@@ -1,0 +1,67 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
+from orah import paths
+from orah.config import ConfigError, load_config
+
+EXAMPLE = Path(__file__).parent.parent / "examples" / "config.example.yaml"
+
+
+def _write(tmp_path, mutate) -> Path:
+    raw = yaml.safe_load(EXAMPLE.read_text())
+    mutate(raw)
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(raw))
+    return p
+
+
+def test_example_config_loads():
+    cfg = load_config(EXAMPLE)
+    assert cfg.default_agent in cfg.agents
+    assert set(cfg.cameras) == {"wrist", "overview"}
+    assert list(cfg.compute) == ["gym1"]
+    assert cfg.compute["gym1"].use == ["inference"]
+
+
+def test_unknown_default_agent_errors(tmp_path):
+    p = _write(tmp_path, lambda r: r.update(default_agent="nope"))
+    with pytest.raises(ConfigError, match="default_agent"):
+        load_config(p)
+
+
+def test_api_agent_requires_key_env(tmp_path):
+    p = _write(tmp_path, lambda r: r["agents"]["claude"].pop("key_env"))
+    with pytest.raises(ConfigError, match="agents.claude"):
+        load_config(p)
+
+
+def test_local_agent_requires_endpoint(tmp_path):
+    p = _write(tmp_path, lambda r: r["agents"]["qwen-spark"].pop("endpoint"))
+    with pytest.raises(ConfigError, match="agents.qwen-spark"):
+        load_config(p)
+
+
+def test_workspace_box_min_lt_max(tmp_path):
+    p = _write(tmp_path, lambda r: r["robot"]["workspace"].update(x=[0.3, 0.1]))
+    with pytest.raises(ConfigError, match=r"robot\.workspace.*x"):
+        load_config(p)
+
+
+def test_env_override_config_path(tmp_path, monkeypatch):
+    p = _write(tmp_path, lambda r: None)
+    monkeypatch.setenv("ORAH_CONFIG", str(p))
+    assert paths.config_path() == p
+    assert load_config().default_agent == "claude"
+
+
+def test_env_override_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path))
+    assert paths.runs_dir() == tmp_path / "runs"
+    assert paths.library_dir() == tmp_path / "library"
+
+
+def test_missing_file_is_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        load_config(tmp_path / "missing.yaml")

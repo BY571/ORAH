@@ -1,0 +1,125 @@
+"""Pydantic config models and loader."""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+
+from orah import paths
+
+
+class ConfigError(Exception):
+    pass
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentCfg(_Model):
+    kind: Literal["api", "local"]
+    provider: Literal["anthropic", "openai_compat"]
+    model: str
+    endpoint: str | None = None
+    key_env: str | None = None
+    runs_on: str | None = None
+    max_images_in_context: int = 6
+
+    @model_validator(mode="after")
+    def _check(self) -> "AgentCfg":
+        if self.kind == "api" and not self.key_env:
+            raise ValueError("key_env is required for kind 'api'")
+        if self.kind == "local" and not self.endpoint:
+            raise ValueError("endpoint is required for kind 'local'")
+        return self
+
+
+class WorkspaceBox(_Model):
+    x: tuple[float, float]
+    y: tuple[float, float]
+    z: tuple[float, float]
+
+    @model_validator(mode="after")
+    def _check(self) -> "WorkspaceBox":
+        for axis in ("x", "y", "z"):
+            lo, hi = getattr(self, axis)
+            if lo >= hi:
+                raise ValueError(f"workspace.{axis}: min must be less than max, got {(lo, hi)}")
+        return self
+
+
+class RobotCfg(_Model):
+    backend: Literal["lerobot", "fake"]
+    port: str
+    robot_id: str
+    calibration_dir: Path | None = None
+    workspace: WorkspaceBox
+    table_z: float = 0.0
+    table_margin: float = 0.01
+    max_joint_speed_dps: float = 60.0
+    max_ee_speed_mps: float = 0.10
+    home: dict[str, float]
+
+
+class CameraCfg(_Model):
+    backend: Literal["opencv", "fake"]
+    device: str
+    width: int = 640
+    height: int = 480
+    fps: int = 30
+    rotation: Literal[0, 90, 180, -90] = 0
+    fourcc: str | None = "MJPG"
+
+
+class ComputeCfg(_Model):
+    kind: Literal["jetson", "egpu", "local_gpu", "remote_server"]
+    reach: str
+    use: list[Literal["inference", "training"]]
+    description: str = ""
+
+
+class DaemonCfg(_Model):
+    host: str = "127.0.0.1"
+    port: int = 8765
+    heartbeat_timeout_s: float = 1.0
+
+
+class OrahConfig(_Model):
+    agents: dict[str, AgentCfg]
+    default_agent: str
+    robot: RobotCfg
+    cameras: dict[str, CameraCfg]
+    compute: dict[str, ComputeCfg] = {}
+    daemon: DaemonCfg = DaemonCfg()
+
+    @model_validator(mode="after")
+    def _check(self) -> "OrahConfig":
+        if self.default_agent not in self.agents:
+            raise ValueError(f"default_agent {self.default_agent!r} is not in agents")
+        return self
+
+
+def _format(exc: ValidationError) -> str:
+    parts = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err["loc"])
+        msg = err["msg"].removeprefix("Value error, ")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts)
+
+
+def load_config(path: Path | None = None) -> OrahConfig:
+    path = Path(path) if path is not None else paths.config_path()
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        raise ConfigError(f"config file not found: {path}") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML in {path}: {exc}") from None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    try:
+        return OrahConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(_format(exc)) from None

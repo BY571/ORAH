@@ -1,0 +1,54 @@
+# Copy to ~/.config/orah/config.yaml (or point ORAH_CONFIG at it) and edit.
+agents:
+  claude:
+    kind: api
+    provider: anthropic
+    model: claude-sonnet-4-5          # any Anthropic model id
+    key_env: ANTHROPIC_API_KEY
+  qwen-spark:
+    kind: local
+    provider: openai_compat
+    model: your-model-name
+    endpoint: http://SPARK_HOST:8000/v1   # replace with your inference server
+    runs_on: SPARK_HOST
+default_agent: claude
+
+robot:
+  backend: lerobot
+  port: /dev/ttyACM0                # replace with your arm's serial port
+  robot_id: my_so101
+  workspace:
+    x: [0.10, 0.40]
+    y: [-0.25, 0.25]
+    z: [0.0, 0.30]
+  table_z: 0.0
+  table_margin: 0.01
+  max_joint_speed_dps: 60.0
+  max_ee_speed_mps: 0.10
+  home:
+    shoulder_pan: 0.0
+    shoulder_lift: -100.0
+    elbow_flex: 100.0
+    wrist_flex: 60.0
+    wrist_roll: 0.0
+    gripper: 0.0
+
+cameras:
+  wrist:
+    backend: opencv
+    device: /dev/v4l/by-id/<your-wrist-camera>
+  overview:
+    backend: opencv
+    device: /dev/v4l/by-id/<your-overview-camera>
+
+compute:
+  gym1:
+    kind: jetson
+    reach: "ssh gym1"
+    use: [inference]
+    description: "Jetson Orin, 8GB"
+
+daemon:
+  host: 127.0.0.1
+  port: 8765
+  heartbeat_timeout_s: 1.0
