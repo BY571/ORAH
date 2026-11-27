@@ -289,3 +289,34 @@ def test_recovery_terms_checked_separately(kin):
     with pytest.raises(SafetyViolation, match="gripper_tip y") as ei:
         env.check_path([side, HOME], start=start)
     assert ei.value.waypoint_index == 0
+
+
+def _tip_steps(kin, start, wps, tick_s):
+    seq = [start, *wps]
+    tips = [np.asarray(kin.fk_points(w)["gripper_tip"]) for w in seq]
+    return [float(np.linalg.norm(b - a)) / tick_s for a, b in itertools.pairwise(tips)]
+
+
+def test_plan_caps_tip_speed(kin):
+    start = HOME
+    goal = {**HOME, "shoulder_pan": 90.0}
+    cap = 0.05
+    base = _env(kin, max_ee_speed_mps=1e6).plan(start, goal, 60.0, tick_s=0.02)
+    assert max(_tip_steps(kin, start, base, 0.02)) > cap  # the cap must bite here
+    wps = _env(kin, max_ee_speed_mps=cap).plan(start, goal, 60.0, tick_s=0.02)
+    assert len(wps) > len(base)
+    assert max(_tip_steps(kin, start, wps, 0.02)) <= cap + 1e-9
+
+
+def test_plan_tip_cap_inactive_when_slow(kin):
+    goal = {**HOME, "wrist_roll": 90.0}
+    capped = _env(kin, max_ee_speed_mps=0.10).plan(HOME, goal, 60.0, tick_s=0.02)
+    free = _env(kin, max_ee_speed_mps=1e6).plan(HOME, goal, 60.0, tick_s=0.02)
+    assert len(capped) == len(free) >= 75
+
+
+def test_plan_tip_cap_ends_at_goal(kin):
+    goal = {**HOME, "shoulder_pan": 90.0}
+    wps = _env(kin, max_ee_speed_mps=0.05).plan(HOME, goal, 60.0, tick_s=0.02)
+    assert wps[-1] == goal
+    assert wps[0] != HOME
