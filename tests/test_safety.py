@@ -164,3 +164,15 @@ def test_missing_arm_joint_is_violation_not_keyerror(kin):
     with pytest.raises(SafetyViolation, match="missing joint wrist_flex") as ei:
         _env(kin).check_path([HOME, partial])
     assert ei.value.waypoint_index == 1
+
+
+def test_example_config_home_inside_envelope(kin):
+    from pathlib import Path
+
+    from orah.config import load_config
+    from orah.kinematics import urdf_joint_limits
+
+    cfg = load_config(Path(__file__).parent.parent / "examples" / "config.example.yaml").robot
+    env = Envelope(cfg, kin, {**urdf_joint_limits(), "gripper": (0.0, 100.0)})
+    env.check_joints(cfg.home)
+    env.check_path(env.plan(cfg.home, cfg.home, cfg.max_joint_speed_dps))
