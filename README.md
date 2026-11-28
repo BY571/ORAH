@@ -134,4 +134,4 @@ Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.jso
 
 Dispatching jobs to extra compute, an `orah eval` benchmark, embedding search for the library, and a sandboxed code session.
 
-Related research is listed in [reference_papers/](reference_papers/README.md). License: Apache 2.0.
+Related work: [AMP1](https://arxiv.org/abs/2611.09892), [VIA](https://arxiv.org/abs/2607.11119), [RoboARCade](https://arxiv.org/abs/2611.08209), [Code as Policies](https://arxiv.org/abs/2209.07753). License: Apache 2.0.
