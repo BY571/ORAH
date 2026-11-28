@@ -399,8 +399,7 @@ def test_wizard_rotation_rules_name_what_to_look_for(env):
     _run(env, {}, say=said.append,
          ask=scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": "2"}, log))
     assert any("gripper jaws are at the bottom" in s for s in said)
-    assert any("robot's base is at the bottom" in s and "image up = robot forward" in s for s in said)
-    assert any("agent reads directions from the picture" in s for s in said)
+    assert any("robot and the whole table area it works on are well visible" in s for s in said)
     assert sum("Does it look like that? (y/n)" in p for p in log) == 2
     assert not any("upright" in p for p in log)
 

@@ -274,10 +274,9 @@ def _pick_cameras(cams, ask, say, camera_factory, open_file, cache_dir) -> dict[
 
 ROTATION_RULES = {
     "wrist": ("jaws at bottom", "Rotate until the gripper jaws are at the bottom of the image."),
-    "overview": ("base at bottom",
-                 ("Rotate until the robot's base is at the bottom of the image and the arm reaches up "
-                  "into it (image up = robot forward). The agent reads directions from the picture, "
-                  "so a fixed layout helps it.")),
+    "overview": ("whole workspace visible",
+                 ("Make sure the robot and the whole table area it works on are well visible, "
+                  "and rotate until the image looks upright to you.")),
 }
 
 
