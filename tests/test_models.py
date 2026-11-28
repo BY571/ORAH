@@ -417,9 +417,24 @@ def test_second_failure_is_raised():
 
 def test_client_errors_are_not_retried():
     server = Flaky([400])
-    with pytest.raises(openai.BadRequestError):
+    with pytest.raises(ModelError) as info:
         make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
     assert server.calls == 1
+    assert isinstance(info.value.__cause__, openai.BadRequestError)
+
+
+@pytest.mark.parametrize("tools, images", [(True, True), (False, False)])
+def test_a_400_reports_the_server_message_first_without_guessing(tools, images):
+    raw = "presence_penalty is not supported by backend 'cuda': send 0 or leave them out"
+    route = Mock(LOCAL_URL, {"error": {"message": raw}}, status=400)
+    model = make_model(_local_cfg(), route.client, name="qwen-spark")
+    msg = Message(role="user", text="x", images=[ImagePart("w", PNG)] if images else [])
+    with pytest.raises(ModelError) as info:
+        model.complete([msg], [FakeTool()] if tools else [])
+    text = str(info.value)
+    assert text.startswith(f"the server answered 400: {raw}")
+    assert "orah model check qwen-spark" in text
+    assert "rejected" not in text  # no guess at what it could not do
 
 
 @pytest.mark.parametrize("message, word", [

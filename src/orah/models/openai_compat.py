@@ -98,16 +98,14 @@ def _strip_think(text: str) -> str:
     return text
 
 
-def _rejection(exc: openai.APIStatusError, sent_tools: bool, sent_images: bool) -> str | None:
-    """What a 400/422 says the server cannot do: "tool calls", "image input", or None."""
-    if exc.status_code not in (400, 422):
-        return None
-    text = str(exc).lower()
-    if sent_tools and ("tool" in text or "function" in text):
-        return "tool calls"
-    if sent_images and any(w in text for w in ("image", "vision", "multimodal", "multi-modal")):
-        return "image input"
-    return None
+def _server_message(exc: openai.APIStatusError) -> str:
+    """What the server said, without the SDK's "Error code: 400 - " prefix."""
+    body = exc.body
+    if isinstance(body, dict) and isinstance(body.get("message"), str):
+        return body["message"]
+    if isinstance(body, str) and body.strip():
+        return body.strip()
+    return exc.message
 
 
 class OpenAICompatModel:
@@ -148,13 +146,12 @@ class OpenAICompatModel:
         try:
             resp = self._create(kwargs)
         except openai.APIStatusError as exc:
-            what = _rejection(exc, bool(tools), any(m.images for m in messages))
-            if what is None:
+            if exc.status_code not in (400, 422):
                 raise
             raise ModelError(
-                f"agent {self.name}: the server at {self.cfg.endpoint or 'the API'} rejected "
-                f"{what} for model {self.cfg.model} ({exc.status_code}: {exc.message}). ORAH needs "
-                f"tool calls and image input; run `orah model check {self.name}`"
+                f"the server answered {exc.status_code}: {_server_message(exc)} (agent {self.name}, "
+                f"model {self.cfg.model} at {self.cfg.endpoint or 'the API'}). Run "
+                f"`orah model check {self.name}` to test chat, tool calls and image input"
             ) from exc
         out = _parse(resp)
         if _empty_turn(resp, out):

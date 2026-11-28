@@ -121,3 +121,19 @@ def test_hardware_tests_see_the_callers_config_data_and_daemon(tmp_path):
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert "2 passed" in r.stdout
+
+
+def test_many_images_for_a_local_agent_warn_but_load(tmp_path):
+    def mutate(raw):
+        raw["agents"]["qwen-spark"]["max_images_in_context"] = 13
+    with pytest.warns(UserWarning, match="max_images_in_context"):
+        cfg = load_config(_write(tmp_path, mutate))
+    assert cfg.agents["qwen-spark"].max_images_in_context == 13
+
+
+def test_twelve_images_or_an_api_agent_do_not_warn(tmp_path, recwarn):
+    def mutate(raw):
+        raw["agents"]["qwen-spark"]["max_images_in_context"] = 12
+        raw["agents"]["claude"]["max_images_in_context"] = 30
+    load_config(_write(tmp_path, mutate))
+    assert not [w for w in recwarn if "max_images_in_context" in str(w.message)]

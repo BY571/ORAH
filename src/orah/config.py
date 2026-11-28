@@ -1,5 +1,6 @@
 """Pydantic config models and loader."""
 
+import warnings
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,6 +16,9 @@ class ConfigError(Exception):
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+LOCAL_MAX_IMAGES = 12  # above this a local agent gets a warning, not an error
 
 
 class AgentCfg(_Model):
@@ -36,6 +40,11 @@ class AgentCfg(_Model):
             raise ValueError("key_env is required for kind 'api'")
         if self.kind == "local" and not self.endpoint:
             raise ValueError("endpoint is required for kind 'local'")
+        if self.kind == "local" and self.max_images_in_context > LOCAL_MAX_IMAGES:
+            warnings.warn(
+                f"max_images_in_context is {self.max_images_in_context} for a local agent; more "
+                f"than {LOCAL_MAX_IMAGES} images per request can make a local server slow or "
+                "refuse the request", stacklevel=2)
         if self.timeout_s is None:
             self.timeout_s = 600.0 if self.kind == "local" else 120.0
         return self
