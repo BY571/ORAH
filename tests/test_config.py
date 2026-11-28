@@ -137,3 +137,31 @@ def test_twelve_images_or_an_api_agent_do_not_warn(tmp_path, recwarn):
         raw["agents"]["claude"]["max_images_in_context"] = 30
     load_config(_write(tmp_path, mutate))
     assert not [w for w in recwarn if "max_images_in_context" in str(w.message)]
+
+
+SPARK_RECIPE = Path(__file__).parent.parent / "recipes" / "dgx-spark-qwen3.8-flash-next.md"
+
+
+def _recipe_agent():
+    text = SPARK_RECIPE.read_text()
+    block = text.split("```yaml\n", 1)[1].split("```", 1)[0]
+    return yaml.safe_load(block)["agents"]["qwen-spark"], block
+
+
+@pytest.mark.parametrize("source", ["example", "recipe"])
+def test_spark_agent_bounds_thinking_by_default(source):
+    if source == "example":
+        agent = yaml.safe_load(EXAMPLE.read_text())["agents"]["qwen-spark"]
+        text = EXAMPLE.read_text()
+    else:
+        agent, text = _recipe_agent()
+    assert agent["max_tokens"] == 8192
+    assert agent["extra_body"] == {"thinking_budget": 4096}
+    assert "# extra_body: {chat_template_kwargs: {enable_thinking: false}}" in text
+    assert "reasoning_effort: low" in text
+
+
+def test_spark_recipe_warns_about_presence_penalty_and_the_first_image():
+    text = " ".join(SPARK_RECIPE.read_text().split())
+    assert "presence_penalty" in text and "400" in text
+    assert "35 s" in text

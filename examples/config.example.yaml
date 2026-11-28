@@ -11,6 +11,11 @@ agents:
     endpoint: http://my-spark:8888/v1
     model: Qwen3.8-Flash-Next
     runs_on: my-spark
+    max_tokens: 8192                     # room for the thinking and the answer
+    extra_body: {thinking_budget: 4096}  # the server ends the thinking after 4096 tokens
+    # faster, in place of the line above (see recipes/dgx-spark-qwen3.8-flash-next.md):
+    # extra_body: {thinking_budget: 4096, chat_template_kwargs: {reasoning_effort: low}}
+    # extra_body: {chat_template_kwargs: {enable_thinking: false}}
 default_agent: claude
 
 robot:

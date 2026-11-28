@@ -36,9 +36,19 @@ agents:
     endpoint: http://my-spark:8888/v1    # or http://127.0.0.1:8888/v1 through the tunnel
     model: Qwen3.8-Flash-Next
     runs_on: my-spark
-    # The model thinks before it answers. To trade that for speed:
+    max_tokens: 8192                       # room for the thinking and the answer
+    extra_body: {thinking_budget: 4096}    # the server ends the thinking after 4096 tokens
+    # The model thinks before it answers. To trade thinking for speed, use one of these
+    # in place of the extra_body line above:
+    # extra_body: {thinking_budget: 4096, chat_template_kwargs: {reasoning_effort: low}}
     # extra_body: {chat_template_kwargs: {enable_thinking: false}}
 default_agent: qwen-spark
 ```
 
 Then `orah model check qwen-spark`.
+
+## Notes
+
+* Why the two active lines: by default the model thinks first, and an unbounded think can run into the request timeout (`timeout_s`, 600 s for a local agent) or use all of `max_tokens` and come back with no answer. `thinking_budget` makes the server close the think block and start the answer. If a turn still comes back empty, ORAH retries it once with thinking off.
+* Do not copy the model card's `presence_penalty` into `extra_body`: this server answers HTTP 400 to a nonzero `presence_penalty` or `frequency_penalty`. Steer repetition with `temperature`, `top_p`, `top_k` or `min_p` instead.
+* The first request with a new image size can take about 35 s; later requests with the same size are much faster. The image line of `orah model check` may show that delay.
