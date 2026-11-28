@@ -919,3 +919,45 @@ def test_app_js_knows_the_pause_reasons_the_engine_uses():
     js = (Path(__file__).parents[1] / "src/orah/dashboard/static/app.js").read_text()
     assert f'const STEP_LIMIT_REASON = "{STEP_LIMIT_REASON}";' in js
     assert f'const MODEL_ERROR = "{MODEL_ERROR}";' in js
+
+
+def test_relax_then_move_home_from_the_dashboard(live_daemon, tmp_path):
+    import httpx
+
+    url, _app = live_daemon
+    cfg = daemon_config()
+    cfg.daemon.port = int(url.rsplit(":", 1)[1])
+    from orah.dashboard.app import create_dashboard
+
+    app = create_dashboard(cfg, lambda *a: pytest.fail("no run"), runs_dir=tmp_path / "runs",
+                           port=8766, arm_poll_s=0.05)
+    with TestClient(app, base_url=BASE) as client:
+        client.post("/api/stop", headers=OWN)
+        assert client.post("/api/relax", headers=OWN).status_code == 200
+        st = httpx.get(url + "/state").json()
+        assert st["torque"] is False and st["stop_latched"] is True
+        r = client.post("/api/home", headers=OWN)
+        assert r.status_code == 200, r.text
+        st = httpx.get(url + "/state").json()
+        assert st["torque"] is True and st["stop_latched"] is False
+
+
+def test_move_home_is_refused_during_a_run(tmp_path):
+    from orah.dashboard.app import create_dashboard
+
+    def script(e):
+        e.out["o"] = e.pause("waiting")
+
+    engines = []
+
+    def factory(gate, on_event, judge):
+        engines.append(ScriptedEngine(gate, on_event, judge, script))
+        return engines[-1]
+
+    app = create_dashboard(daemon_config(), factory, operator=FakeOperator(),
+                           runs_dir=tmp_path / "runs", port=8766)
+    with TestClient(app, base_url=BASE) as client:
+        client.post("/api/runs", json={"task": "a"}, headers=OWN)
+        wait_for(lambda: engines and engines[0].gate.waiting == "operator")
+        r = client.post("/api/home", headers=OWN)
+        assert r.status_code == 409 and "end the run" in r.json()["detail"]

@@ -623,6 +623,32 @@ def create_dashboard(
                                     gate.opened()["operator"]) is None
         return {"resumed": True, "continued": continued}
 
+    @app.post("/api/relax")
+    def relax() -> dict:
+        """Torque off: the arm goes limp (the page asks the operator to support it first)."""
+        call_operator("relax")
+        desk.refresh_arm()
+        return {"relaxed": True}
+
+    @app.post("/api/home")
+    def home() -> dict:
+        """Clear a stop and move to the home pose. Refused during a run, so the agent never
+        gets its arm back by accident."""
+        with desk.lock:
+            running = bool(desk.info.get("running"))
+        if running:
+            raise HTTPException(409, "end the run first, then move home")
+        call_operator("resume")
+        try:
+            res = operator.home()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"orahd home failed: {exc}") from None
+        desk.refresh_arm()
+        status = getattr(res, "status", str(res))
+        if status != "done":
+            raise HTTPException(409, f"home {status}: {getattr(res, 'reason', '') or ''}".strip())
+        return {"status": status}
+
     @app.get("/api/state")
     def state() -> dict:
         with desk.lock:

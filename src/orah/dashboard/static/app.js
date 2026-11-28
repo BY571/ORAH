@@ -476,7 +476,24 @@ function endRun() {
   post("/api/end", null, "ending the run…");
 }
 
-$("stop").onclick = () => post("/api/stop", null, "arm stopped: it holds; press Resume to move again");
+$("stop").onclick = () => post("/api/stop", null,
+  "arm stopped and holding. Resume, Move home, or Relax (support the arm first)");
+$("home").onclick = () => { flash("moving home…"); post("/api/home", null, "arm is home and holding"); };
+// relax needs two clicks: the first one tells the operator to hold the arm
+let relaxArmed = null;
+$("relax").onclick = () => {
+  const b = $("relax");
+  if (!relaxArmed) {
+    b.textContent = "Holding it? Click again";
+    b.classList.add("strong");
+    flash("support the arm with your hand: torque goes off and it will fall");
+    relaxArmed = setTimeout(() => { relaxArmed = null; b.textContent = "Relax"; b.classList.remove("strong"); }, 5000);
+    return;
+  }
+  clearTimeout(relaxArmed); relaxArmed = null;
+  b.textContent = "Relax"; b.classList.remove("strong");
+  post("/api/relax", null, "torque off: the arm is limp. Move home switches it back on");
+};
 $("resume").onclick = () => post("/api/resume", null, "resumed");
 $("end").onclick = endRun;
 $("baseline").onclick = () => { $("task").value = BASELINE; $("task").focus(); };
@@ -509,6 +526,7 @@ function showArm(arm) {
     line.classList.remove("held");
   }
   $("resume").classList.toggle("strong", !!arm.stop_latched);
+  $("home").classList.toggle("strong", !!arm.stop_latched);
 }
 
 // ---- history ----------------------------------------------------------------------------
