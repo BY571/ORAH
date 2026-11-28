@@ -50,12 +50,12 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
   print(robot.home().status)
   ```
 
-  Every move returns `done`, `rejected` (with a reason), `stopped`, `watchdog` or `error`.
+  Every move returns `done`, `rejected` (with a reason), `stopped`, `watchdog` or `error`. A move returns once the servos have come to rest (at most 1 s after its last waypoint), so its final joints and tip are where the arm stopped.
 </details>
 
 ## How a run works
 
-1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. It keeps its findings in notes, its memory beyond the context; the budget line reminds it when it has not written one for a while. You can send it messages from the dashboard. When it thinks it can solve the task, it asks for inference with a plan.
+1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. It keeps its findings in notes, its memory beyond the context: every few turns it gets its notes back, and the budget line reminds it when it has not written one for a while. You can send it messages from the dashboard. When it thinks it can solve the task, it asks for inference with a plan.
 2. **You accept.** Reset the scene, then **Accept**, or **Reject** with a note for the agent.
 3. **Inference.** A fresh context and a fresh kernel. Only what the agent saved to the library carries over.
 4. **Judging.** By you, by a critic model looking at fresh camera images, or both.

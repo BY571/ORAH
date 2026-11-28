@@ -781,3 +781,31 @@ def test_speed_scale_scales_joint_cap_exactly(kin):
     assert counts[0.5] == 2 * counts[1.0]
     assert counts[0.05] == 20 * counts[1.0]
     assert counts[7.0] == counts[1.0]
+
+
+class LaggingArm(FakeArm):
+    """The servos trail the goal: every read closes half of the remaining gap."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.pos = None
+
+    def _present(self):
+        goal = super()._present()
+        if self.pos is None:
+            self.pos = dict(goal)
+        self.pos = {j: p + (goal[j] - p) / 2 for j, p in self.pos.items()}
+        return dict(self.pos)
+
+
+def test_move_reports_the_joints_after_the_servos_came_to_rest(kin):
+    arm = LaggingArm(initial=HOME)
+    arm.connect()
+    cfg = _cfg()
+    ctl = MotionController(arm, Envelope(cfg, kin, controller_limits(arm)), kin, cfg, 5.0,
+                           tick_s=TICK)
+    target = {**HOME, "shoulder_pan": HOME["shoulder_pan"] + 20.0}
+    res = ctl.move_joints(target)
+    assert res.status == "done"
+    # read at once after the last write it would trail by about half the final step
+    assert abs(res.final_joints["shoulder_pan"] - target["shoulder_pan"]) < 0.5

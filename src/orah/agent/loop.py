@@ -115,6 +115,7 @@ class AgentLoop:
         halt_check: Callable[[str, ToolResult], str | None] | None = None,
         inbox: Callable[[], list[str]] | None = None,
         status: Callable[[], str | None] | None = None,
+        reminder: Callable[[], str | None] | None = None,
     ):
         self.model = model
         self.tools = list(tools)
@@ -129,6 +130,7 @@ class AgentLoop:
         self.halt_check = halt_check
         self.inbox = inbox  # operator messages waiting for the next model turn
         self.status = status  # e.g. the run's token use, shown after each turn's results
+        self.reminder = reminder  # e.g. the agent's own notes, given back every few turns
         self.messages: list[Message] = []
         self.step = 0  # model turns so far, across step_until calls (labels frames)
         self._pending: tuple[str, list[str]] | None = None  # (call id, skipped call ids)
@@ -180,6 +182,10 @@ class AgentLoop:
                 # between turns every tool call has its result, so a user message fits here
                 self._add(Message(role="user", text=f"[message from the operator] {note}"))
                 self._emit("prompt", {"role": "operator", "text": note[:20000]})
+            text = self.reminder() if self.reminder else None
+            if text:
+                self._add(Message(role="user", text=text))
+                self._emit("prompt", {"role": "user", "text": text[:20000]})
             try:
                 self._emit("model_wait", {"step": self.step + 1})
                 if hasattr(self.model, "on_delta"):

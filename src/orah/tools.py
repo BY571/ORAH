@@ -171,7 +171,11 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
             + (f", rpy (radians): {json.dumps(pose['rpy'])}" if pose.get("rpy") else ""),
             f"moving: {s.get('moving')}, torque: {s.get('torque')}",
         ]
-        if s.get("stop_latched"):
+        if s.get("stop_latched") and s.get("latched_by") == "code-session":
+            lines.append("STOPPED by the timeout of your last run_python cell: your next "
+                         "run_python cell resumes the arm by itself (move tools are refused "
+                         "until then); give cells that move enough timeout_s")
+        elif s.get("stop_latched"):
             lines.append(f"STOPPED ({s.get('stop_reason')}): {RESUME_HINT}")
         return ToolResult("\n".join(lines))
 

@@ -48,6 +48,8 @@ PHASES = ("explore", "awaiting_acceptance", "inference", "judging", "paused", "d
 JUDGE_MODES = ("human", "critic", "both")
 ENDED_BY_OPERATOR = "ended by the operator"
 STEP_LIMIT_REASON = "explore step limit reached"
+NOTES_DIGEST_TURNS = 12  # explore turns between the agent's notes being given back to it
+NOTES_DIGEST_CHARS = 12_000  # of all notes together; each keeps its newest part
 NOTE_REMINDER_TURNS = 8  # explore turns without save_note before the budget line reminds
 
 REQUEST_INFERENCE = Tool(
@@ -293,6 +295,8 @@ class RunEngine:
         self.max_tokens = max_tokens  # whole run (explore + inference); None = no limit
         self._budget_hit = False
         self._turns_since_note = 0  # explore turns since the agent last wrote a note
+        self._run_notes: list[str] = []  # names of the notes written in this run, in order
+        self._turns_since_digest = 0
         self._inbox: list[tuple[str, str]] = []  # (phase written in, text)
         self._inbox_lock = threading.Lock()
         self.run_id: str | None = None
@@ -579,6 +583,30 @@ class RunEngine:
                          "found to a note with save_note (append true)")
         return line
 
+    def _notes_digest(self) -> str | None:
+        """Every NOTES_DIGEST_TURNS explore turns, the notes written this run as one message:
+        the context drops old results, so this is how the agent rereads its own memory."""
+        if self.phase == "inference":
+            return None
+        self._turns_since_digest += 1
+        if self._turns_since_digest <= NOTES_DIGEST_TURNS or not self._run_notes:
+            return None
+        self._turns_since_digest = 0
+        share = NOTES_DIGEST_CHARS // len(self._run_notes)
+        parts = []
+        for name in self._run_notes:
+            try:
+                body = self.library.read(name).body.strip()
+            except KeyError:
+                continue
+            if len(body) > share:
+                body = "[... older part in read_entry]\n" + body[-share:]
+            parts.append(f"### {name}\n{body}")
+        if not parts:
+            return None
+        return ("[your notes so far, given back every few turns; correct any that turned out "
+                "wrong with save_note]\n\n" + "\n\n".join(parts))
+
     def _budget_note(self) -> str:
         return f"token limit reached ({self._tokens_used():,} of {self.max_tokens:,})"
 
@@ -631,7 +659,8 @@ class RunEngine:
                          self.max_images, self._loop_event, system=system,
                          should_stop=lambda: self._cancel.is_set() or self._budget_hit,
                          halt_check=self._halt_check,
-                         inbox=self._take_inbox, status=self._budget_status)
+                         inbox=self._take_inbox, status=self._budget_status,
+                         reminder=self._notes_digest)
 
     def _wrap(self, tool: Tool) -> Tool:
         if tool.name == "save_note":
@@ -641,6 +670,9 @@ class RunEngine:
                 res = note(args)
                 if not res.text.startswith("error"):
                     self._turns_since_note = 0
+                    name = args.get("name") if isinstance(args, dict) else None
+                    if isinstance(name, str) and name not in self._run_notes:
+                        self._run_notes.append(name)
                 return res
 
             return Tool(tool.name, tool.description, tool.schema, noted)

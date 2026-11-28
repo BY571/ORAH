@@ -831,6 +831,32 @@ def test_budget_line_reminds_to_write_notes(live_daemon, tmp_path):
     robot.close()
 
 
+def test_notes_are_given_back_every_few_explore_turns(live_daemon, tmp_path):
+    from orah.agent.engine import NOTES_DIGEST_TURNS
+    from orah.sdk import Robot
+
+    url, app = live_daemon
+    cfg = daemon_config()
+    robot = Robot(url, client="agent")
+    session = FakeSession([])
+    lib = Library(tmp_path / "lib")
+    lib.save_note("old", "from an earlier run", [], "r0")  # not written in this run
+    n = NOTES_DIGEST_TURNS
+    script = ([say("", ("save_note", {"name": "gripper", "text": "moving jaw is left"}))]
+              + [say("", ("robot_state", {})) for _ in range(n + 1)]
+              + [say("", ("finish", {}))])
+    eng = RunEngine(cfg, ScriptedModel(script), None, lambda rid: build_tools(
+        ToolContext(robot, FakeCams(), session, lib, cfg, rid)), session, robot, FakeCams(),
+        lib, Gate(Clock()), "human", lambda e: None, runs_dir=app.state.runs.runs_dir,
+        explore_steps=n + 5)
+    eng.run(TASK)
+    rows = [json.loads(line) for line in (eng.folder / "transcript.jsonl").read_text().splitlines()]
+    digests = [r["text"] for r in rows if r["role"] == "user" and "[your notes so far" in r["text"]]
+    assert len(digests) == 1
+    assert "### gripper\nmoving jaw is left" in digests[0] and "earlier run" not in digests[0]
+    robot.close()
+
+
 def test_max_tokens_parses_k_and_m():
     from orah.cli import parse_tokens
 

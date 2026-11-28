@@ -25,7 +25,7 @@ def test_explore_prompt_gives_method_api_and_conventions():
 
     cfg = load_config(EXAMPLE)
     text = explore_prompt(cfg, [], [])
-    for needle in ("## How to explore", "first principles", "say what result you expect",
+    for needle in ("## How to explore", "Learn by experiment, not by derivation", "say what result you expect",
                    "robot.move_joints(*, speed=1.0, **joints)", "Check `.status` after every move",
                    "`.tip_xyz`", "from orah.kinematics import Kinematics", "R's third column",
                    "do not read or list files outside the session", "tokens used this run", "on the gripper, moving with it"):
@@ -55,6 +55,7 @@ def test_notes_are_presented_as_memory_in_explore_only():
     cfg = load_config(EXAMPLE)
     text = explore_prompt(cfg, [], [])
     assert "## Notes are your memory" in text and "`append: true`" in text
+    assert "run an experiment instead of thinking longer" in text
     assert "check that the object is between the two jaws" in text
     inf = inference_prompt(cfg, [], "plan", [])
     assert "## Notes are your memory" not in inf

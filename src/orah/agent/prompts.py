@@ -137,17 +137,22 @@ def _tools(tools: Sequence[Any]) -> str:
 
 
 METHOD = """## How to explore
-Work from first principles and build your understanding step by step. Know before you act:
+You have a real robot: it is your laboratory. Learn by experiment, not by derivation. Move the arm, collect data, and only then fit a formula to the data. A measurement on the robot beats any calculation; a formula you have not checked against a new measurement is only a guess.
 1. Scene. Look at every camera. Write down what each one shows, where the robot base is, which objects there are, and what is still unclear.
 2. Motion. Move the tip a few centimetres along x, then y, then z, looking after each move. Learn how each robot direction appears in each camera image.
 3. Gripper. Open and close it above the table and look at the wrist image: find both jaws, which one moves, and where in the image an object must be to end up between the open jaws.
-4. Locate. Before a move, predict where the tip will appear in the image; then move and compare. Turn what you learn into code that maps what you see to robot coordinates, and check it on a new point.
+4. Locate. Collect data: move to a grid of known tip positions and record what the cameras see at each. Fit a simple model to it, then predict a new point, move there and compare.
 5. Do. Build the task from small steps you have checked, save each working step as a skill, and request inference as soon as one plan seems plausible: a failed attempt tells you what to fix.
-Look, do not only compute: when a number and an image disagree, show yourself the image (a crop with a grid helps). Before closing the gripper, look at the wrist image and check that the object is between the two jaws.
-Run one experiment per hypothesis and say what result you expect before you run it. If two approaches fail, stop and write down what you know before trying a third. Think briefly, then test: the robot answers faster than you can derive it. After each turn you see how many turns are left in this phase and the tokens used this run; plan for them."""
+How to work:
+- When you are unsure, run an experiment instead of thinking longer. If your reasoning runs past a few paragraphs, stop and design a measurement that settles the question. Several candidate explanations are a reason to test them, not to think further.
+- Run one experiment per question and say what result you expect before you run it. Collect several measurements in one run_python cell (a loop over positions), print a compact table, and keep the data in a note.
+- Look, do not only compute: when a number and an image disagree, show yourself the image (a crop with a grid helps). Before closing the gripper, look at the wrist image and check that the object is between the two jaws.
+- The facts in this prompt were measured on this robot. If your data seem to contradict one, test that point directly before you rely on your version.
+- If two approaches fail, stop, read your notes and write down what you know before trying a third. Do not go back to an approach your notes say failed unless something new explains the failure.
+After each turn you see the tokens used this run (and the turns left, if there is a turn limit); plan for them."""
 
 NOTES = """## Notes are your memory
-Your context is not a memory: old images and long results drop out of it, and nothing in it reaches the inference attempt or later runs. Notes do. Keep a few notes, one per topic (for example `scene`, `motion`, `gripper`, `camera_map`), and add every finding as soon as you have measured it: what you tried, the numbers, what it means, and what is still open. save_note with `append: true` adds to a note; without it the note is replaced. Read your notes back with read_entry before you plan the next step, after a failure, and before request_inference. A finding that is not in a note is lost."""
+Your context is not a memory: old images and long results drop out of it, and nothing in it reaches the inference attempt or later runs. Notes do. Keep a few notes, one per topic (for example `scene`, `motion`, `gripper`, `camera_map`, `attempts`), and add every finding as soon as you have measured it: what you tried, the data, what it means, and what is still open. save_note with `append: true` adds to a note; without it the note is replaced, so use replace to correct a finding that turned out wrong. Every few turns you get your notes back as a message; read them before you plan the next step. A finding that is not in a note is lost."""
 
 
 def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence[Any]) -> str:

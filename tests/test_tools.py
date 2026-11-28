@@ -208,6 +208,18 @@ def test_stopped_tells_operator_resume(ctx, tools, status):
     assert "operator must resume the arm" in t and "stop requested" in t
 
 
+@pytest.mark.parametrize("by, expect, absent", [
+    ("code-session", "your next run_python cell resumes the arm", "call finish"),
+    ("operator", "call finish", "resumes the arm by itself"),
+])
+def test_robot_state_tells_who_clears_a_stop(ctx, tools, monkeypatch, by, expect, absent):
+    st = {**ctx.robot.state(), "stop_latched": True, "latched_by": by,
+          "stop_reason": "stop is latched"}
+    monkeypatch.setattr(ctx.robot, "state", lambda: st)
+    t = tools["robot_state"].handler({}).text
+    assert expect in t and absent not in t
+
+
 def test_stop_calls_robot(ctx, tools):
     r = tools["stop"].handler({})
     assert ctx.robot.calls[0][0] == "stop" and "operator must resume the arm" in r.text

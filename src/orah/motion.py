@@ -44,6 +44,9 @@ from orah.safety import RECOVERY_SPEED_SCALE, Envelope, SafetyViolation
 
 MAX_DELTA_M = 0.05  # per component of a move_delta step
 MIN_SPEED_SCALE = 0.05
+SETTLE_MAX_S = 1.0  # longest wait for the servos to come to rest after a move
+SETTLE_POLL_S = 0.05
+SETTLE_STILL_DEG = 0.2  # largest arm joint change between two polls that counts as at rest
 STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
 # Clients that run agent code: they may resume only their own stop (by stop_id), never a
 # latch someone else set (R31).
@@ -440,6 +443,30 @@ class MotionController:
                 self.arm.write_joints(wp)
             last = self._last_written = wp
             self._cmd_gripper = wp.get("gripper", self._cmd_gripper)
+        return self._settle(last)
+
+    def _settle(self, last: dict[str, float] | None) -> Status:
+        """After the last waypoint the servos are still catching up: wait until the arm joints
+        stop changing (SETTLE_STILL_DEG between reads) or SETTLE_MAX_S passed, so the result's
+        final joints, its tip and the next camera image show where the arm came to rest.
+        A stop or a lost heartbeat still interrupts the wait."""
+        if last is None:
+            return "done"
+        deadline = time.monotonic() + SETTLE_MAX_S
+        with self._io:
+            prev = self.arm.read_joints()
+        while time.monotonic() < deadline:
+            self._stop.wait(SETTLE_POLL_S)
+            status = self._interrupted()
+            if status is not None:
+                self._hold(last)
+                return status
+            with self._io:
+                now = self.arm.read_joints()
+            if all(abs(now[j] - prev[j]) <= SETTLE_STILL_DEG for j in now
+                   if j != "gripper" and j in prev):
+                break
+            prev = now
         return "done"
 
     def _interrupted(self) -> Status | None:
