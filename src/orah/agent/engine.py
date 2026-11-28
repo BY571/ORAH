@@ -6,7 +6,7 @@ Flow of `RunEngine.run(task)` (design addendum):
   restarted kernel, no `request_inference`) until `finish` -> judging -> solved ends the run,
   otherwise back to explore with the verdict. A stopped arm pauses the run until the operator
   resumes (`Gate.wait_operator`). Explore and inference time are monotonic clock segments;
-  gate waits and judging are excluded. Hosts (`orah run`, the dashboard) observe the run through
+  gate waits and judging are excluded. Hosts (`orah task`, the dashboard) observe the run through
   `Event`s and answer the operator questions through a `Gate`.
 """
 
@@ -104,7 +104,7 @@ class Gate(Protocol):
 
 
 class TerminalGate:
-    """Gate for `orah run`: asks at the terminal."""
+    """Gate for `orah task`: asks at the terminal."""
 
     def __init__(self, input_fn: Callable[[str], str] = input,
                  print_fn: Callable[[str], None] = print):

@@ -20,7 +20,7 @@ export ANTHROPIC_API_KEY=...
 
 orah setup       # arm port, cameras, calibration, workspace
 orah doctor      # repeat until every line says ok
-orah dashboard   # starts orahd for you and opens http://127.0.0.1:8766
+orah run         # starts everything and opens the dashboard; Ctrl+C stops it all
 ```
 
 In the dashboard press **Baseline**, then **Start run**. The baseline task is *place the green cube in the grey bin*. Put both in view of the arm first.
@@ -64,24 +64,13 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 Explore and inference are timed separately and stored in each run's `meta.json`. The dashboard history compares runs of the same task, so you can see whether a change helped.
 
 <details>
-<summary>Dashboard and <code>orah run</code></summary>
+<summary>Dashboard, and running parts separately</summary>
 
-The dashboard shows a timeline of what the agent does (reasoning, camera images, code and results, moves, saved skills), the phase and timers, the gate buttons, **Stop**, **Resume**, **End run**, and the history per task.
+The dashboard shows a timeline of what the agent does (reasoning, camera images, code and results, moves, saved skills), the phase, timers and tokens, the gate buttons, **Stop**, **Resume**, **End run**, and the history per task.
 
-The same engine runs in the terminal:
+`orah run` takes `--agent`, `--critic-agent`, `--explore-steps` (default 80, the run pauses for you at the limit) and `--max-steps` (default 40 per inference attempt).
 
-```bash
-orah run baseline
-orah run "stack the red block on the blue block" --judge both
-```
-
-| Option | Meaning |
-|---|---|
-| `--agent NAME` | Agent from the config |
-| `--judge human\|critic\|both` | Who judges (default `human`) |
-| `--critic-agent NAME` | Agent used as critic |
-| `--explore-steps N` | Turns per explore segment (default 80); at the limit the run pauses for you |
-| `--max-steps N` | Turns per inference attempt (default 40) |
+For development, each part also runs on its own: `orahd` (the daemon that owns the arm and cameras), `orah dashboard` (uses a running `orahd`, or starts one), and `orah task "stack the red block on the blue block" --judge both` (one run in the terminal, no dashboard).
 </details>
 
 <details>

@@ -31,7 +31,7 @@ ConfigOpt = typer.Option(None, "--config", help="Config file (default: ORAH_CONF
 
 @app.command()
 def setup(config: Path | None = ConfigOpt) -> None:
-    """Interactive first-time setup: arm, cameras, calibration, workspace box."""
+    """Interactive first-time setup: arm, cameras, calibration, workspace, model."""
     from orah import setup_wizard
 
     try:
@@ -207,8 +207,8 @@ def _print_event(ev) -> None:
         typer.echo(f"! {d.get('message')}")
 
 
-@app.command()
-def run(
+@app.command(name="task")
+def task_cmd(
     task: str = typer.Argument(..., help="Task text, or a preset name such as `baseline`."),
     agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
     judge: str = typer.Option("human", "--judge", help="human, critic or both."),
@@ -219,7 +219,7 @@ def run(
         help="Model turns per explore segment; at the limit the operator grants more or ends."),
     config: Path | None = ConfigOpt,
 ) -> None:
-    """Run a task: explore, then operator-accepted inference attempts, each judged and timed."""
+    """Run one task in the terminal, without the dashboard (for development)."""
     from orah import paths
     from orah.agent.engine import RunEngine, RunRefused, TerminalGate, drop_env_for
     from orah.agent.tasks import resolve_task
@@ -307,7 +307,7 @@ def dashboard(
     port: int = typer.Option(8766, "--port", help="Bind port."),
     config: Path | None = ConfigOpt,
 ) -> None:
-    """Local web dashboard: give a task, follow the agent, accept, judge and track timing."""
+    """Dashboard only (for development): `orah run` is the usual way in."""
     from orah import paths
     from orah.agent.engine import RunEngine, drop_env_for
     from orah.config import ConfigError, load_config
@@ -390,3 +390,19 @@ def _open_browser(link: str) -> None:
     import webbrowser
 
     threading.Timer(1.0, lambda: webbrowser.open(link)).start()
+
+
+@app.command()
+def run(
+    agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
+    critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
+    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
+    explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Dashboard bind address."),
+    port: int = typer.Option(8766, "--port", help="Dashboard port."),
+    config: Path | None = ConfigOpt,
+) -> None:
+    """Start ORAH: the daemon (arm and cameras), the dashboard, and open it in the browser.
+    Ctrl+C stops everything and leaves the arm holding its pose."""
+    dashboard(agent=agent, critic_agent=critic_agent, max_steps=max_steps,
+              explore_steps=explore_steps, host=host, port=port, config=config)

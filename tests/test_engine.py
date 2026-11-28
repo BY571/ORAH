@@ -554,7 +554,7 @@ def test_cli_run_rejects_unknown_judge(tmp_path, monkeypatch):
 
     cfg = tmp_path / "c.yaml"
     cfg.write_text(yaml.safe_dump(daemon_config().model_dump(mode="json")))
-    res = CliRunner().invoke(app, ["run", "baseline", "--judge", "vibes", "--config", str(cfg)])
+    res = CliRunner().invoke(app, ["task", "baseline", "--judge", "vibes", "--config", str(cfg)])
     assert res.exit_code == 2 and "human, critic or both" in res.output
 
 
@@ -744,7 +744,7 @@ def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
 
     monkeypatch.setattr(orah.models, "make_model", lambda *a, **k: Broken())
     monkeypatch.setattr(orah.session, "CodeSession", lambda *a, **k: FakeSession([]))
-    res = CliRunner().invoke(app, ["run", "baseline", "--config", str(cfg)])
+    res = CliRunner().invoke(app, ["task", "baseline", "--config", str(cfg)])
     assert res.exit_code == 1, res.output
     assert "Traceback" not in res.output
     assert "the kernel fell over" in res.output
