@@ -1,6 +1,6 @@
 """Built-in task presets."""
 
-PRESETS: dict[str, str] = {"baseline": "place the green cube in the grey bin"}
+PRESETS: dict[str, str] = {"baseline": "pick up the green cube"}
 
 
 def resolve_task(text_or_name: str) -> str:

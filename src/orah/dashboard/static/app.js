@@ -1,7 +1,7 @@
 // ORAH run desk. Plain JS: follows /api/events (SSE), posts operator actions.
 "use strict";
 
-const BASELINE = "place the green cube in the grey bin";
+const BASELINE = "pick up the green cube";
 const STEP_LIMIT_REASON = "explore step limit reached";
 const MODEL_ERROR = "model error";
 const PHASE_WORDS = {

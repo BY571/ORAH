@@ -23,7 +23,7 @@ orah doctor      # repeat until every line says ok
 orah run         # starts the daemon and the dashboard and opens it; Ctrl+C stops it all
 ```
 
-In the dashboard press **Baseline**, then **Start run**. The baseline task is *place the green cube in the grey bin*. Put both in view of the arm first.
+In the dashboard press **Baseline**, then **Start run**. The baseline task is *pick up the green cube*. Put a small green cube in view of the arm first.
 
 <details>
 <summary>Setup details and doctor fixes</summary>

@@ -480,8 +480,8 @@ def test_library_use_recorded_after_verdict(env):
 
 
 def test_baseline_preset_resolves():
-    assert PRESETS == {"baseline": "place the green cube in the grey bin"}
-    assert resolve_task("baseline") == "place the green cube in the grey bin"
+    assert PRESETS == {"baseline": "pick up the green cube"}
+    assert resolve_task("baseline") == "pick up the green cube"
     assert resolve_task("  stack the red cube on the blue one ") == (
         "stack the red cube on the blue one")
     with pytest.raises(ValueError):

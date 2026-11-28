@@ -179,9 +179,9 @@ def test_start_run_and_stream_events(tmp_path):
     client, engines = make(tmp_path, script)
     r = client.post("/api/runs", json={"task": "baseline", "judge": "both"}, headers=OWN)
     assert r.status_code == 200, r.text
-    assert r.json()["task"] == "place the green cube in the grey bin"
+    assert r.json()["task"] == "pick up the green cube"
     wait_idle(client)
-    assert engines[0].tasks == ["place the green cube in the grey bin"]
+    assert engines[0].tasks == ["pick up the green cube"]
     assert engines[0].judge_mode == "both"
     assert engines[0].closed  # per-run resources released after the run
 
@@ -189,7 +189,7 @@ def test_start_run_and_stream_events(tmp_path):
     evs = read_events(client)
     kinds = [e["kind"] for e in evs]
     assert kinds[0] == "run"
-    assert evs[0]["data"] == {"task": "place the green cube in the grey bin", "judge": "both"}
+    assert evs[0]["data"] == {"task": "pick up the green cube", "judge": "both"}
     assert kinds[1:] == ["phase", "timer", "assistant_text", "tool_result", "phase", "closed"]
     tr = evs[4]
     assert tr["run_id"] == "20261127-120000-abcdef"
@@ -360,7 +360,7 @@ def _write_run(runs, run_id, task, started, timing=None, solved=None):
 
 def test_history_reads_timing_from_run_folders(tmp_path):
     runs = tmp_path / "runs"
-    base = "place the green cube in the grey bin"
+    base = "pick up the green cube"
     _write_run(runs, "r2", base, "2026-11-27T12:00:00",
                {"explore_s": 30.5, "first_request_s": 20.0,
                 "attempts": [{"inference_s": 9.0, "solved": False},
