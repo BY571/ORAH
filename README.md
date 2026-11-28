@@ -20,8 +20,7 @@ export ANTHROPIC_API_KEY=...
 
 orah setup       # arm port, cameras, calibration, workspace
 orah doctor      # repeat until every line says ok
-orahd            # terminal 1: owns the arm and cameras, keep it running
-orah dashboard   # terminal 2: open http://127.0.0.1:8766
+orah dashboard   # starts orahd for you and opens http://127.0.0.1:8766
 ```
 
 In the dashboard press **Baseline**, then **Start run**. The baseline task is *place the green cube in the grey bin*. Put both in view of the arm first.

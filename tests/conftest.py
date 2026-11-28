@@ -171,3 +171,16 @@ def say(text="", *calls):
 
     return Message(role="assistant", text=text, tool_calls=[
         ToolCall(f"call_{next(_call_ids)}", name, args) for name, args in calls])
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_orahd(request, monkeypatch):
+    """CLI tests never start a real orahd or a browser; tests of the launcher opt out."""
+    if request.node.get_closest_marker("launcher") or request.node.get_closest_marker("hardware"):
+        return
+    import webbrowser
+
+    import orah.launcher
+
+    monkeypatch.setattr(orah.launcher, "ensure_orahd", lambda *a, **k: None)
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: True)

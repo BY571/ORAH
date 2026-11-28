@@ -252,6 +252,13 @@ def run(
         raise typer.Exit(1) from None
     host = cfg.daemon.host if cfg.daemon.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
     url = f"http://{host}:{cfg.daemon.port}"
+    from orah.launcher import ensure_orahd, stop_orahd
+
+    try:
+        daemon = ensure_orahd(url, config, say=typer.echo)
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
     robot, cams = Robot(url, client="agent"), Cameras(url, client="agent")
     library = Library(paths.library_dir())
     session = CodeSession(url, None, drop_env=drop_env_for(cfg))
@@ -282,6 +289,7 @@ def run(
         session.shutdown()
         robot.close()
         cams.close()
+        stop_orahd(daemon)
     attempts = ", ".join(f"{a.inference_s:.1f} s {'solved' if a.verdict.get('solved') else 'not solved'}"
                          for a in result.attempts) or "none"
     first = "-" if result.first_request_s is None else f"{result.first_request_s:.1f} s"
@@ -361,6 +369,24 @@ def dashboard(
                     pass
             raise
 
-    web = create_dashboard(cfg, engine_factory, host=host, port=port)
-    typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
-    serve_dashboard(web, host, port)
+    from orah.launcher import ensure_orahd, stop_orahd
+
+    try:
+        daemon = ensure_orahd(url, config, say=typer.echo)
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+    try:
+        web = create_dashboard(cfg, engine_factory, host=host, port=port)
+        typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
+        _open_browser(f"http://{host}:{port}")
+        serve_dashboard(web, host, port)
+    finally:
+        stop_orahd(daemon)
+
+
+def _open_browser(link: str) -> None:
+    import threading
+    import webbrowser
+
+    threading.Timer(1.0, lambda: webbrowser.open(link)).start()

@@ -40,7 +40,7 @@ packages = ["src/orah"]
 [tool.pytest.ini_options]
 addopts = "-m 'not hardware'"
 testpaths = ["tests"]
-markers = ["hardware: needs a real arm or camera (skipped by default)"]
+markers = ["hardware: needs a real arm or camera (skipped by default)", "launcher: exercises the real orahd auto-start"]
 filterwarnings = ["ignore:Please update your 'hppfcl' imports to 'coal':DeprecationWarning"]
 
 [tool.ruff]
