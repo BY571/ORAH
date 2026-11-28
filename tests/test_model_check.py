@@ -1,0 +1,195 @@
+import json
+import zlib
+
+import httpx2
+import pytest
+import yaml
+from conftest import daemon_config
+from typer.testing import CliRunner
+
+from orah import model_check
+from orah.cli import app
+from orah.config import AgentCfg
+
+ENDPOINT = "http://spark:8888/v1"
+
+
+def _reply(message):
+    return {"id": "x", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}
+
+
+class FakeOpenAI:
+    """A tiny OpenAI compatible server: GET /models and POST /chat/completions."""
+
+    def __init__(self, models=("m",), tools=True, vision=True, color="red", args=None, down=False,
+                 final="The sum is 5."):
+        self.final = final
+        self.models, self.tools, self.vision, self.color = models, tools, vision, color
+        self.args = args if args is not None else {"a": 2, "b": 3}
+        self.down = down
+        self.bodies: list[dict] = []
+
+    def respond(self, request):
+        if self.down:
+            raise httpx2.ConnectError("connection refused")
+        if request.url.path.endswith("/models"):
+            data = [{"id": i, "object": "model", "created": 0, "owned_by": "me"} for i in self.models]
+            return httpx2.Response(200, json={"object": "list", "data": data})
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        msgs = body["messages"]
+        if body.get("tools") and not self.tools:
+            return httpx2.Response(400, json={"error": {"message": '"auto" tool choice requires '
+                                                        "--enable-auto-tool-choice"}})
+        images = [p for m in msgs if isinstance(m.get("content"), list)
+                  for p in m["content"] if p.get("type") == "image_url"]
+        if images:
+            if not self.vision:
+                return httpx2.Response(400, json={"error": {"message": "image input not supported"}})
+            return httpx2.Response(200, json=_reply({"role": "assistant", "content": f"{self.color}."}))
+        if msgs[-1]["role"] == "tool":
+            return httpx2.Response(200, json=_reply({"role": "assistant", "content": self.final}))
+        if body.get("tools"):
+            call = {"id": "c1", "type": "function",
+                    "function": {"name": "add", "arguments": json.dumps(self.args)}}
+            return httpx2.Response(200, json=_reply({"role": "assistant", "content": None,
+                                                     "tool_calls": [call]}))
+        return httpx2.Response(200, json=_reply({"role": "assistant", "content": "pong"}))
+
+    @property
+    def client(self):
+        return httpx2.Client(transport=httpx2.MockTransport(self.respond))
+
+
+def _local(**kw):
+    d = {"kind": "local", "provider": "openai_compat", "model": "m", "endpoint": ENDPOINT}
+    d.update(kw)
+    return AgentCfg(**d)
+
+
+def _run(server, cfg=None):
+    return {r.name: r for r in model_check.run_checks("qwen", cfg or _local(), http_client=server.client)}
+
+
+def test_all_checks_pass_against_a_capable_server():
+    server = FakeOpenAI()
+    results = _run(server)
+    assert list(results) == ["models", "chat", "tools", "image"]
+    assert all(r.ok for r in results.values()), results
+    assert all(r.latency_s is not None and r.latency_s >= 0 for r in results.values())
+    # the tool round trip sent the tool result back
+    assert any(m["role"] == "tool" and "5" in m["content"] for b in server.bodies for m in b["messages"])
+
+
+def test_model_not_listed_names_the_ids_the_server_has():
+    r = _run(FakeOpenAI(models=("other-a", "other-b")))["models"]
+    assert not r.ok and "other-a" in r.detail and "other-b" in r.detail
+
+
+def test_unreachable_server_fails_and_skips_the_rest():
+    results = _run(FakeOpenAI(down=True))
+    assert not results["models"].ok
+    assert all(not results[n].ok and "not run" in results[n].detail for n in ("chat", "tools", "image"))
+
+
+def test_server_without_tool_calls_fails_the_tools_line():
+    results = _run(FakeOpenAI(tools=False))
+    assert results["chat"].ok and results["image"].ok
+    assert not results["tools"].ok and "tool" in results["tools"].detail
+
+
+def test_wrong_tool_arguments_fail():
+    r = _run(FakeOpenAI(args={"a": 2, "b": 4}))["tools"]
+    assert not r.ok and "4" in r.detail
+
+
+def test_tool_result_must_be_used_in_the_answer():
+    r = _run(FakeOpenAI(final="I could not tell."))["tools"]
+    assert not r.ok and "not used" in r.detail
+
+
+def test_image_check_needs_the_word_red():
+    assert not _run(FakeOpenAI(color="blue"))["image"].ok
+    assert not _run(FakeOpenAI(vision=False))["image"].ok
+
+
+def test_red_square_png_is_a_real_png_red_on_white():
+    png = model_check.red_square_png(size=8, square=4)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    idat = png[png.index(b"IDAT") + 4: png.index(b"IEND") - 8]
+    raw = zlib.decompress(idat)
+    rows = [raw[i * 25 + 1:(i + 1) * 25] for i in range(8)]  # filter byte + 8 RGB pixels
+    assert rows[0][:3] == b"\xff\xff\xff"  # corner is white
+    assert rows[4][4 * 3:4 * 3 + 3] == b"\xff\x00\x00"  # centre is red
+
+
+def test_format_prints_one_line_per_check_with_latency():
+    out = model_check.format_results(_run(FakeOpenAI(color="blue")).values())
+    lines = out.splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("ok") and " ms" in lines[0]
+    assert lines[3].startswith("FAIL")
+
+
+def _write_cfg(tmp_path, agents, default):
+    base = daemon_config().model_dump(mode="json")
+    base["agents"], base["default_agent"] = agents, default
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(base))
+    return path
+
+
+LOCAL = {"kind": "local", "provider": "openai_compat", "model": "m", "endpoint": ENDPOINT}
+
+
+@pytest.mark.parametrize("server, code", [(FakeOpenAI(), 0), (FakeOpenAI(color="blue"), 1)])
+def test_cli_model_check_exit_code_and_default_agent(tmp_path, monkeypatch, server, code):
+    monkeypatch.setattr(model_check, "default_http_client", lambda: server.client)
+    path = _write_cfg(tmp_path, {"local": LOCAL}, "local")
+    res = CliRunner().invoke(app, ["model", "check", "--config", str(path)])
+    assert res.exit_code == code, res.output
+    assert "agent local" in res.output and "image" in res.output
+
+
+def test_cli_model_check_unknown_agent(tmp_path):
+    path = _write_cfg(tmp_path, {"local": LOCAL}, "local")
+    res = CliRunner().invoke(app, ["model", "check", "nope", "--config", str(path)])
+    assert res.exit_code == 2 and "local" in res.output
+
+
+class FakeAnthropic:
+    def respond(self, request):
+        if request.url.path == "/v1/models":
+            return httpx2.Response(200, json={"data": [{"id": "claude-x", "type": "model",
+                                                        "display_name": "x", "created_at": "2026-01-01T00:00:00Z"}],
+                                              "has_more": False, "first_id": "claude-x", "last_id": "claude-x"})
+        body = json.loads(request.content)
+        last = body["messages"][-1]["content"]
+        kinds = [b["type"] for b in last] if isinstance(last, list) else []
+        if "image" in kinds:
+            content = [{"type": "text", "text": "Red"}]
+        elif "tool_result" in kinds:
+            content = [{"type": "text", "text": "5"}]
+        elif body.get("tools"):
+            content = [{"type": "tool_use", "id": "t1", "name": "add", "input": {"a": 2, "b": 3}}]
+        else:
+            content = [{"type": "text", "text": "pong"}]
+        return httpx2.Response(200, json={"id": "m", "type": "message", "role": "assistant",
+                                          "model": "claude-x", "content": content, "stop_reason": "end_turn",
+                                          "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+
+def test_api_agents_are_checked_too(monkeypatch):
+    monkeypatch.setenv("K", "sk")
+    cfg = AgentCfg(kind="api", provider="anthropic", model="claude-x", key_env="K")
+    client = httpx2.Client(transport=httpx2.MockTransport(FakeAnthropic().respond))
+    results = model_check.run_checks("claude", cfg, http_client=client)
+    assert all(r.ok for r in results), results
+
+
+def test_missing_key_is_one_failed_line(monkeypatch):
+    monkeypatch.delenv("K", raising=False)
+    cfg = AgentCfg(kind="api", provider="anthropic", model="claude-x", key_env="K")
+    results = model_check.run_checks("claude", cfg)
+    assert len(results) == 1 and not results[0].ok and "K" in results[0].detail

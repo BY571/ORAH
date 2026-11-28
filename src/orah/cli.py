@@ -61,6 +61,36 @@ def doctor(config: Path | None = ConfigOpt) -> None:
         raise typer.Exit(1)
 
 
+model_app = typer.Typer(help="Check the models agents use.", no_args_is_help=True)
+app.add_typer(model_app, name="model")
+
+
+@model_app.command("check")
+def model_check_cmd(
+    agent: str | None = typer.Argument(None, help="Agent from the config (default: default_agent)."),
+    config: Path | None = ConfigOpt,
+) -> None:
+    """List models, chat, call a tool and read an image: what ORAH needs from a model."""
+    from orah import model_check
+    from orah.config import ConfigError, load_config
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    agent = agent or cfg.default_agent
+    if agent not in cfg.agents:
+        typer.echo(f"unknown agent {agent!r}; configured: {', '.join(cfg.agents)}")
+        raise typer.Exit(2)
+    a = cfg.agents[agent]
+    typer.echo(f"agent {agent}: {a.model} via {a.endpoint or a.provider}")
+    results = model_check.run_checks(agent, a)
+    typer.echo(model_check.format_results(results))
+    if not all(r.ok for r in results):
+        raise typer.Exit(1)
+
+
 @app.command()
 def mcp(config: Path | None = ConfigOpt) -> None:
     """Serve ORAH's tools to an MCP client over stdio (e.g. `claude mcp add orah -- orah mcp`)."""
