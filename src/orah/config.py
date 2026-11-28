@@ -74,18 +74,20 @@ class WorkspaceBox(_Model):
 class WorkspaceSector(_Model):
     """A slice of a ring around the base's turning axis (the shoulder_pan axis).
 
-    radius: metres measured horizontally from the axis; angle: degrees of the direction from
-    the axis, 0 = straight ahead (+x), positive = the robot's left (+y); z: metres up.
+    radius: metres from the axis where it meets the table, measured straight (in 3D), so it
+    bounds height too; angle: degrees of the direction from the axis, 0 = straight ahead (+x),
+    positive = the robot's left (+y). z (optional, metres up): when set, radius is measured
+    horizontally instead and z bounds the height (the older cylinder form).
     """
 
     radius: tuple[float, float]
     angle: tuple[float, float]
-    z: tuple[float, float]
+    z: tuple[float, float] | None = None
 
     @field_validator("radius", "angle", "z")
     @classmethod
-    def _min_lt_max(cls, v: tuple[float, float]) -> tuple[float, float]:
-        if v[0] >= v[1]:
+    def _min_lt_max(cls, v: tuple[float, float] | None) -> tuple[float, float] | None:
+        if v is not None and v[0] >= v[1]:
             raise ValueError(f"min must be less than max, got {v}")
         return v
 

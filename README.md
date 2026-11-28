@@ -35,7 +35,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
   - *overview:* the robot and the whole table area it works on are well visible, and the image looks upright to you.
 - **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
 - **Go back:** type `b` at any prompt to return to the previous step. Nothing is written until you say yes to the summary at the end.
-- **Workspace:** where the gripper tip may go, a slice of a ring around the base's turning axis: how near and how far in cm from that axis (12 to 35), how far the base may turn in degrees (0 straight ahead, positive = the robot's left, -60 to 60), and the height in cm above the table (0 to 30). Setup draws it from above and from the side and redraws it after each answer. With a calibration chosen, type `t` to teach it by hand instead: the arm goes limp, you move the tip to the edges of the area you want pressing Enter at each, and setup proposes the numbers.
+- **Workspace:** where the gripper tip may go: a reach from the base in cm (12 to 35) and how far the base may turn in degrees (60 each way). The tip always stays above the table. Setup shows it from above. With a calibration chosen, type `t` to teach it by moving the arm by hand.
 - **Config** is written to `~/.config/orah/config.yaml`. Setup refuses to run while `orahd` is running.
 - **Doctor fixes:**
   - *port not found*: check the cable, `ls /dev/ttyACM*`, and join the `dialout` group;

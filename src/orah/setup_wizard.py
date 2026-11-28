@@ -377,7 +377,7 @@ def _pick_port(ask, say, serial_ports) -> str:
 
 # --- workspace: a sector around the base's turning axis ----------------------------------
 
-WS_FIELDS = ("radius", "angle", "z")
+WS_FIELDS = ("radius", "angle")
 _SCALE = {"cm": 100.0, "deg": 1.0}  # typed unit per stored unit (metres or degrees)
 
 
@@ -394,10 +394,9 @@ def _range_text(field: str, lohi: tuple[float, float]) -> str:
 
 
 def _ws_text(ws: dict) -> str:
-    (r0, r1), (a0, a1), (z0, z1) = (ws[f] for f in WS_FIELDS)
-    return (f"{_typed('radius', r0)} to {_typed('radius', r1)} cm from the turning axis, "
-            f"turn {_num(a0)} to {_num(a1)} deg, {_typed('z', z0)} to {_typed('z', z1)} cm above "
-            "the table")
+    (r0, r1), (a0, a1) = (ws[f] for f in WS_FIELDS)
+    return (f"{_typed('radius', r0)} to {_typed('radius', r1)} cm from the base, "
+            f"turn {_num(a0)} to {_num(a1)} deg")
 
 
 def _parse_range(field: str, raw: str) -> tuple[float, float]:
@@ -451,9 +450,10 @@ def _arm_geometry() -> dict[str, float]:
 
 
 def _polar(xyz) -> tuple[float, float, float]:
-    """(radius m, angle deg, z m) of a base frame point around the turning axis."""
-    dx, y = xyz[0] - so101.PAN_AXIS_X_M, xyz[1]
-    return math.hypot(dx, y), math.degrees(math.atan2(y, dx)), float(xyz[2])
+    """(reach m in 3D from the turning axis at the table, angle deg, horizontal distance m)."""
+    dx, y, z = xyz[0] - so101.PAN_AXIS_X_M, xyz[1], float(xyz[2])
+    flat = math.hypot(dx, y)
+    return math.hypot(flat, z), math.degrees(math.atan2(y, dx)), flat
 
 
 def _outward(lo: float, hi: float, step: float) -> tuple[float, float]:
@@ -464,11 +464,9 @@ def _outward(lo: float, hi: float, step: float) -> tuple[float, float]:
 def _sector_from_points(points: list) -> dict:
     polar = [_polar(p) for p in points]
     rs = [p[0] for p in polar]
-    angles = [p[1] for p in polar if p[0] > 0.01] or [0.0]  # no direction on the axis itself
-    zs = [p[2] for p in polar]
-    z0, z1 = _outward(max(min(zs), 0.0), max(max(zs), 0.0), 0.01)
+    angles = [p[1] for p in polar if p[2] > 0.01] or [0.0]  # no direction on the axis itself
     return {"radius": _outward(min(rs), max(rs), 0.01),
-            "angle": _outward(min(angles), max(angles), 1.0), "z": (z0, z1)}
+            "angle": _outward(min(angles), max(angles), 1.0)}
 
 
 TEACH_INSTRUCTIONS = """Teach the workspace by hand. Torque is off, so the arm is limp: support it.
@@ -574,8 +572,7 @@ def workspace_diagram(ws: dict, points: list | None = None):
 
     width, height = DIAGRAM_SIZE
     img = np.full((height, width, 3), BG, np.uint8)
-    (r0, r1), (a0, a1), (z0, z1) = (ws[f] for f in WS_FIELDS)
-    ax = so101.PAN_AXIS_X_M
+    (r0, r1), (a0, a1) = (ws[f] for f in WS_FIELDS)
     side = max(r1 * math.sin(math.radians(max(abs(a0), abs(a1), 30))), 0.15)
     s_px = min((width - 360) / (2 * side), (height - 250) / (r1 + 0.02))
     cx, cy = width / 2, height - 125         # the turning axis on screen
@@ -585,8 +582,7 @@ def workspace_diagram(ws: dict, points: list | None = None):
         return (cx - r * math.sin(t) * s_px, cy - r * math.cos(t) * s_px)
 
     _put(img, "Where the gripper may go", (40, 62), 1.3, serif=True, thick=2)
-    _put(img, f"Seen from above. Distances from the point the base turns around. "
-             f"Height: {_typed('z', z0)} to {_typed('z', z1)} cm above the table.",
+    _put(img, "Seen from above. Reach is measured from where the base turns, at the table.",
          (40, 100), 0.65, MUTED)
 
     arc = np.linspace(a0, a1, max(2, int(a1 - a0) + 1))
@@ -595,6 +591,7 @@ def workspace_diagram(ws: dict, points: list | None = None):
     cv2.polylines(img, [np.int32(area)], True, ACCENT, 3, cv2.LINE_AA)
 
     # the robot: base footprint, turned so the arm faces up
+    ax = so101.PAN_AXIS_X_M
     foot = [p(math.hypot(x - ax, y), math.degrees(math.atan2(y, x - ax)))
             for x, y in so101.BASE_FOOTPRINT_M]
     cv2.fillPoly(img, [np.int32(foot)], BASE_FILL, cv2.LINE_AA)
@@ -614,8 +611,8 @@ def workspace_diagram(ws: dict, points: list | None = None):
              ACCENT, 2, anchor="right" if a > 0 else "left")
 
     for n, q in enumerate(points or [], 1):
-        r, a, _ = _polar(q)
-        c = tuple(map(int, p(r, a)))
+        _, a, flat = _polar(q)
+        c = tuple(map(int, p(flat, a)))
         cv2.circle(img, c, 8, ACCENT, -1, cv2.LINE_AA)
         cv2.circle(img, c, 8, INK, 1, cv2.LINE_AA)
         _put(img, str(n), (c[0] + 11, c[1] + 5), 0.55, INK, 1)
@@ -763,31 +760,32 @@ def run(
 
     def workspace_step(ask):
         ws = dict(s.get("workspace", so101.DEFAULT_WORKSPACE))
-        picture = cache_dir / "setup-workspace.png"
         say(so101.WORKSPACE_INTRO)
-        say(f"Opening {picture}: the robot from above and from the side, the workspace shaded. "
-            "It is redrawn after each answer.")
-        _show(picture, workspace_diagram(ws), say, open_file)
-        calibration_file = s.get("calibration_file")
-        while calibration_file is not None:
-            if ask("Workspace: Enter = type the numbers, t = teach it by moving the arm by hand",
-                   "").strip().lower() != "t":
-                break
-            taught = _teach(ask, say, joint_reader, s["port"], calibration_file)
-            if taught is None:
+        say(f"Workspace: {_ws_text(ws)}.")
+        can_teach = s.get("calibration_file") is not None
+        choices = "y = use it, c = change the numbers" + (", t = teach it by hand" if can_teach else "")
+        while True:
+            answer = ask(f"Use this workspace? ({choices}, p = show a picture)", "y").strip().lower()
+            if answer == "p":
+                picture = cache_dir / "setup-workspace.png"
+                _show(picture, workspace_diagram(ws), say, open_file)
                 continue
-            points, ws = taught
-            _show(picture, workspace_diagram(ws, points), say, open_file)
-            say(f"From your points: {_ws_text(ws)}.")
-            if ask("Use this workspace? (y = keep it, n = edit the numbers)",
-                   "y").strip().lower().startswith("y"):
+            if answer == "t" and can_teach:
+                taught = _teach(ask, say, joint_reader, s["port"], s["calibration_file"])
+                if taught is None:
+                    continue
+                _, ws = taught
+                say(f"From your points: {_ws_text(ws)}.")
+                continue
+            if answer == "c":
+                for field in WS_FIELDS:
+                    ws[field] = _ask_range(ask, say, field, ws[field])
+                say(f"Workspace: {_ws_text(ws)}.")
+                continue
+            if answer.startswith("y"):
                 s["workspace"] = ws
                 return
-            break
-        for field in WS_FIELDS:
-            ws[field] = _ask_range(ask, say, field, ws[field])
-            _show(picture, workspace_diagram(ws), say, open_file)
-        s["workspace"] = ws
+            say("Type y, c" + (", t" if can_teach else "") + " or p.")
 
     def source_step(ask):
         while True:

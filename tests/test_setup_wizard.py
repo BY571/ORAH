@@ -1,5 +1,4 @@
 import contextlib
-import hashlib
 import json
 from pathlib import Path
 
@@ -65,7 +64,7 @@ def test_wizard_writes_loadable_config(env):
     assert cfg.cameras["wrist"].device == "/dev/v4l/by-id/cam-a"
     assert cfg.cameras["overview"].device == "/dev/v4l/by-id/cam-b"
     ws = cfg.robot.workspace
-    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), (0.0, 0.30))
+    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), None)
     assert cfg.default_agent == "claude"
     # the numbered contact sheet first, then a frame per chosen camera for its rotation
     assert _camera_shots(env) == ["setup-cameras.png", "setup-wrist.png", "setup-overview.png"]
@@ -567,8 +566,8 @@ def test_back_from_the_local_model_returns_to_the_choice(env):
 
 # --- workspace sector -----------------------------------------------------------------
 
-Q_RADIUS, Q_ANGLE, Q_Z = (so101.WORKSPACE_QUESTIONS[k][0] for k in ("radius", "angle", "z"))
-TEACH = "t = teach it"
+Q_RADIUS, Q_ANGLE = (so101.WORKSPACE_QUESTIONS[k][0] for k in ("radius", "angle"))
+USE = "Use this workspace?"
 NEAR = {"shoulder_pan": 0.0, "shoulder_lift": -90.0, "elbow_flex": 90.0, "wrist_flex": 0.0,
         "wrist_roll": 0.0, "gripper": 0.0}                       # r 21.2 cm, 0 deg, z 14.2 cm
 FAR_RIGHT = {**NEAR, "shoulder_pan": 30.0, "shoulder_lift": 0.0, "elbow_flex": 0.0}  # 35.3, -30, 22.7
@@ -594,25 +593,21 @@ def _with_calibration(tmp_path):
     return src, {"Calibration:": str(src), "Robot id": "arm7"}
 
 
-def test_workspace_is_asked_in_cm_and_degrees_and_stored_in_metres(env):
-    log: list[str] = []
-    path = _run(env, {}, ask=scripted({**BASE, Q_RADIUS: "10,30", Q_ANGLE: "45", Q_Z: "2,25"}, log))
-    ws = load_config(path).robot.workspace
-    assert ws.radius == pytest.approx((0.10, 0.30))
-    assert ws.angle == (-45.0, 45.0)  # one number turns that far both ways
-    assert ws.z == pytest.approx((0.02, 0.25))
-    assert not any(TEACH in p for p in log)  # no calibration: nothing to teach with
+def _q(answers):
+    return {k: list(v) for k, v in answers.items()}
 
 
-def test_workspace_defaults_are_the_so101_sector_in_cm(env):
+def test_workspace_defaults_are_offered_and_accepted_without_a_picture(env):
     log: list = []
-    _run(env, {}, ask=queued({k: [v] for k, v in BASE.items()}, log))
-    assert _defaults(log, Q_RADIUS) == ["12,35"]
-    assert _defaults(log, Q_ANGLE) == ["-60,60"]
-    assert _defaults(log, Q_Z) == ["0,30"]
+    path = _run(env, {}, ask=queued(_q({k: [v] for k, v in BASE.items()}), log))
+    ws = load_config(path).robot.workspace
+    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), None)
+    assert not any(Q_RADIUS in p for p, _ in log)  # accepted: no numbers asked
+    assert not any("Height" in p for p, _ in log)
+    assert not any(p.name == "setup-workspace.png" for p in env["opened"])
 
 
-def test_workspace_explains_the_frame_before_the_questions(env):
+def test_workspace_intro_and_defaults_come_before_the_question(env):
     events: list[str] = []
     base = scripted(BASE)
 
@@ -622,33 +617,38 @@ def test_workspace_explains_the_frame_before_the_questions(env):
 
     _run(env, {}, ask=ask, say=lambda s: events.append("say:" + s))
     intro = events.index("say:" + so101.WORKSPACE_INTRO)
-    assert intro < next(i for i, e in enumerate(events) if e == "ask:" + Q_RADIUS)
-    assert "turning axis" in so101.WORKSPACE_INTRO and "centimetres" in so101.WORKSPACE_INTRO
+    shown = events.index("say:Workspace: 12 to 35 cm from the base, turn -60 to 60 deg.")
+    assert intro < shown < next(i for i, e in enumerate(events) if USE in e)
+
+
+def test_workspace_change_asks_cm_and_degrees_and_stores_metres(env):
+    log: list = []
+    path = _run(env, {}, ask=queued(_q({**{k: [v] for k, v in BASE.items()}, USE: ["c", "y"],
+                                        Q_RADIUS: ["10,30"], Q_ANGLE: ["45"]}), log))
+    ws = load_config(path).robot.workspace
+    assert ws.radius == pytest.approx((0.10, 0.30))
+    assert ws.angle == (-45.0, 45.0)  # one number turns that far both ways
+    assert ws.z is None
+    assert [d for p, d in log if Q_RADIUS in p] == ["12,35"]  # the defaults, in cm
 
 
 def test_workspace_bad_answers_are_asked_again(env):
     log: list = []
     said: list[str] = []
-    path = _run(env, {}, say=said.append, ask=queued({**{k: [v] for k, v in BASE.items()},
-                                                     Q_RADIUS: ["30,10", "abc", "10,30"],
-                                                     Q_ANGLE: ["-200,0", ""]}, log))
+    path = _run(env, {}, say=said.append, ask=queued(_q({**{k: [v] for k, v in BASE.items()},
+                                                         USE: ["x", "c", "y"],
+                                                         Q_RADIUS: ["30,10", "abc", "10,30"],
+                                                         Q_ANGLE: ["-200,0", ""]}), log))
     assert load_config(path).robot.workspace.radius == pytest.approx((0.10, 0.30))
     assert sum(Q_RADIUS in p for p, _ in log) == 3
     assert sum(Q_ANGLE in p for p, _ in log) == 2
     assert any("-180" in s for s in said)
+    assert any(s.startswith("Type y, c") for s in said)
 
 
-def test_workspace_picture_is_reshown_after_every_answer(env):
-    digests: list[str] = []
-
-    def open_file(p):
-        env["opened"].append(p)
-        if p.name == "setup-workspace.png":
-            digests.append(hashlib.sha256(p.read_bytes()).hexdigest())
-
-    _run(env, {**BASE, Q_RADIUS: "10,30", Q_ANGLE: "-30,50", Q_Z: "5,20"}, open_file=open_file)
-    assert len(digests) == 4  # before the questions, then after each of the three answers
-    assert len(set(digests)) == 4  # each answer changed the picture
+def test_workspace_picture_only_when_asked(env):
+    _run(env, {}, ask=queued(_q({**{k: [v] for k, v in BASE.items()}, USE: ["p", "y"]}), []))
+    assert [p.name for p in env["opened"]].count("setup-workspace.png") == 1
 
 
 def _accent_pixels(img):
@@ -656,29 +656,26 @@ def _accent_pixels(img):
 
 
 def test_workspace_diagram_shades_the_sector_in_the_accent_and_shows_no_red():
-    small = setup_wizard.workspace_diagram({"radius": (0.15, 0.20), "angle": (-10.0, 10.0),
-                                            "z": (0.0, 0.10)})
+    small = setup_wizard.workspace_diagram({"radius": (0.15, 0.20), "angle": (-10.0, 10.0)})
     big = setup_wizard.workspace_diagram(dict(so101.DEFAULT_WORKSPACE))
-    assert small.shape == big.shape and small.shape[1] > small.shape[0]  # landscape RGB
-    assert small.dtype == np.uint8 and small.shape[2] == 3
+    assert small.shape == big.shape and small.dtype == np.uint8 and small.shape[2] == 3
     assert _accent_pixels(big) > 2 * _accent_pixels(small) > 0
     r, g, b = (big[..., i].astype(int) for i in range(3))
     assert not np.any((r > g + 60) & (r > b + 60))  # editorial palette: no red signal
 
 
-def test_teach_proposes_the_sector_from_the_points_shown(env, tmp_path):
+def test_teach_proposes_the_workspace_from_the_points_shown(env, tmp_path):
     src, calib = _with_calibration(tmp_path)
     log: list = []
     rlog: list = []
     said: list[str] = []
     path = _run(env, {}, say=said.append, joint_reader=_reader([NEAR, FAR_RIGHT, LOW_LEFT], rlog),
-                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
-                            TEACH: ["t"], "Point": ["", "", "", "d"], "Use this workspace": ["y"]},
-                           log))
+                ask=queued(_q({**{k: [v] for k, v in BASE.items()},
+                               **{k: [v] for k, v in calib.items()},
+                               USE: ["t", "y"], "Point": ["", "", "", "d"]}), log))
     ws = load_config(path).robot.workspace
-    assert ws.radius == pytest.approx((0.05, 0.36))  # rounded outwards to whole cm
+    assert ws.radius == pytest.approx((0.08, 0.42))  # 3D reach, rounded outwards to whole cm
     assert ws.angle == (-30.0, 40.0)
-    assert ws.z == pytest.approx((0.0, 0.23))  # the low point is under the table: clamped to 0
     assert rlog == [("open", "/dev/ttyACM0", src), ("close",)]
     assert not any(Q_RADIUS in p for p, _ in log)  # accepted: no typing
     assert any("torque" in s.lower() for s in said)
@@ -689,27 +686,18 @@ def test_teach_needs_two_points(env, tmp_path):
     said: list[str] = []
     log: list = []
     path = _run(env, {}, say=said.append, joint_reader=_reader([NEAR, FAR_RIGHT], []),
-                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
-                            TEACH: ["t"], "Point": ["", "d", "", "d"],
-                            "Use this workspace": ["y"]}, log))
+                ask=queued(_q({**{k: [v] for k, v in BASE.items()},
+                               **{k: [v] for k, v in calib.items()},
+                               USE: ["t", "y"], "Point": ["", "d", "", "d"]}), log))
     assert sum("Point" in p for p, _ in log) == 4
     assert any("at least two points" in s for s in said)
     assert load_config(path).robot.workspace.angle == (-30.0, 0.0)
 
 
-def test_teach_then_edit_starts_from_the_taught_numbers_even_after_going_back(env, tmp_path):
-    _, calib = _with_calibration(tmp_path)
+def test_teach_is_not_offered_without_a_calibration(env):
     log: list = []
-    path = _run(env, {}, joint_reader=_reader([NEAR, FAR_RIGHT], []),
-                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
-                            TEACH: ["", "t"], Q_RADIUS: ["10,30", ""], Q_ANGLE: ["", ""],
-                            Q_Z: ["", "1,20"], "(a) Anthropic API or (l) local": ["b", "a"],
-                            "Point": ["", "", "d"], "Use this workspace": ["n"]}, log))
-    ws = load_config(path).robot.workspace
-    assert _defaults(log, Q_RADIUS) == ["12,35", "21,36"]  # the taught numbers, not "10,30"
-    assert ws.radius == pytest.approx((0.21, 0.36))
-    assert ws.angle == (-30.0, 0.0)
-    assert ws.z == pytest.approx((0.01, 0.20))
+    _run(env, {}, ask=queued(_q({k: [v] for k, v in BASE.items()}), log))
+    assert not any("teach" in p for p, _ in log if USE in p)
 
 
 def test_teach_read_failure_is_reported_and_typing_still_works(env, tmp_path):
@@ -722,8 +710,9 @@ def test_teach_read_failure_is_reported_and_typing_still_works(env, tmp_path):
 
     said: list[str] = []
     path = _run(env, {}, say=said.append, joint_reader=broken,
-                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
-                            TEACH: ["t", ""], Q_RADIUS: ["10,30"]}, []))
+                ask=queued(_q({**{k: [v] for k, v in BASE.items()},
+                               **{k: [v] for k, v in calib.items()},
+                               USE: ["t", "c", "y"], Q_RADIUS: ["10,30"]}), []))
     assert any("no motors answer" in s for s in said)
     assert load_config(path).robot.workspace.radius == pytest.approx((0.10, 0.30))
 
@@ -733,8 +722,8 @@ def test_b_during_teach_goes_back_and_releases_the_arm(env, tmp_path):
     rlog: list = []
     log: list = []
     _run(env, {}, joint_reader=_reader([NEAR], rlog),
-         ask=queued({**{k: [v] for k, v in BASE.items()}, "Calibration:": [calib["Calibration:"]] * 2,
-                     "Robot id": ["arm7"] * 2, TEACH: ["t", ""], "Point": ["b"]}, log))
+         ask=queued(_q({**{k: [v] for k, v in BASE.items()}, "Calibration:": [calib["Calibration:"]] * 2,
+                        "Robot id": ["arm7"] * 2, USE: ["t", "y"], "Point": ["b"]}), log))
     assert rlog[-1] == ("close",)
     assert sum("Calibration:" in p for p, _ in log) == 2  # b returned to the calibration step
 
@@ -743,17 +732,18 @@ def test_summary_shows_the_workspace_in_cm_and_degrees(env):
     said: list[str] = []
     _run(env, BASE, say=said.append)
     summary = next(s for s in said if s.startswith("Your answers:"))
-    assert "12 to 35 cm from the turning axis, turn -60 to 60 deg, 0 to 30 cm above the table" in summary
+    assert "12 to 35 cm from the base, turn -60 to 60 deg" in summary
 
 
-def test_the_default_sector_is_reachable():
+def test_the_default_workspace_is_reachable_near_the_table():
     from orah.kinematics import Kinematics, Pose, urdf_joint_limits
 
     kin, limits = Kinematics(), urdf_joint_limits()
-    (r0, r1), (a0, a1), (z0, z1) = (so101.DEFAULT_WORKSPACE[k] for k in ("radius", "angle", "z"))
+    (r0, r1), (a0, a1) = (so101.DEFAULT_WORKSPACE[k] for k in ("radius", "angle"))
     seed = {**NEAR, "wrist_flex": 20.0}
     for r in (r0, r1):
         for a in (a0, 0.0, a1):
-            for z in (z0 + 0.02, z1):  # 2 cm above the table: the tip keeps a margin
-                xyz = (so101.PAN_AXIS_X_M + r * np.cos(np.radians(a)), r * np.sin(np.radians(a)), z)
-                kin.ik(Pose(xyz), seed, limits)  # raises if out of reach
+            z = 0.02  # 2 cm above the table, where pick and place happens
+            flat = (r * r - z * z) ** 0.5
+            xyz = (so101.PAN_AXIS_X_M + flat * np.cos(np.radians(a)), flat * np.sin(np.radians(a)), z)
+            kin.ik(Pose(xyz), seed, limits)  # raises if out of reach

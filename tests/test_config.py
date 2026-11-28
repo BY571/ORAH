@@ -62,7 +62,7 @@ def test_workspace_box_min_lt_max(tmp_path):
 def test_example_workspace_is_a_sector():
     ws = load_config(EXAMPLE).robot.workspace
     assert isinstance(ws, WorkspaceSector)
-    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), (0.0, 0.30))
+    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), None)
 
 
 @pytest.mark.parametrize(("field", "value", "msg"), [

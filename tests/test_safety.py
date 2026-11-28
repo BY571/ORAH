@@ -401,3 +401,14 @@ def test_recovery_from_outside_the_sector_back_in_allowed(kin):
     with pytest.raises(SafetyViolation, match="angle"):  # turning further left makes it worse
         env.check_path(env.plan(TURNED_LEFT, {**HOME, "shoulder_pan": -80.0}, 60.0),
                        start=TURNED_LEFT)
+
+
+def test_sector_without_z_measures_reach_in_3d(kin):
+    flat, _, z = _polar(kin, HOME)
+    reach = float(np.hypot(flat, z))
+    assert z > 0.02  # HOME is well above the table, so 3D reach and flat distance differ
+    between = (flat + reach) / 2  # inside a horizontal limit, outside a 3D one
+    no_z = {"radius": (0.05, between), "angle": (-60.0, 60.0)}
+    with pytest.raises(SafetyViolation, match="radius .* outside workspace sector"):
+        _env(kin, workspace=no_z).check_path([HOME])
+    _env(kin, workspace={**no_z, "z": (-0.5, 0.5)}).check_path([HOME])  # the cylinder form allows it

@@ -18,15 +18,15 @@ BASE_HEIGHT_M = 0.0624  # top of the base, where the shoulder_pan joint sits
 
 # Default workspace: a slice of a ring around the turning axis. A stretched SO-101 reaches
 # 41 cm from its shoulder, about 42 cm from the axis at table height, so 35 cm leaves margin.
-DEFAULT_WORKSPACE = {"radius": (0.12, 0.35), "angle": (-60.0, 60.0), "z": (0.0, 0.30)}
+DEFAULT_WORKSPACE = {"radius": (0.12, 0.35), "angle": (-60.0, 60.0)}
 
 TURNING_AXIS_TEXT = "the base's turning axis (the vertical axis the arm turns around)"
 
 WORKSPACE_INTRO = (
-    "The workspace is where the gripper tip may go: a slice of a ring around "
-    f"{TURNING_AXIS_TEXT}. Distance is measured in centimetres from that axis, the turn in "
-    "degrees from straight ahead (positive = the robot's left, negative = right), and height "
-    "in centimetres up from the table."
+    "The workspace is where the gripper tip may go: within a reach from the base, measured "
+    f"in centimetres from {TURNING_AXIS_TEXT} where it meets the table, and within a turn in "
+    "degrees from straight ahead (positive = the robot's left, negative = right). The tip "
+    "always stays above the table."
 )
 
 # (prompt, unit) per workspace field; the unit is how the answer is typed
@@ -35,5 +35,4 @@ WORKSPACE_QUESTIONS = {
                 "cm measured from the base's turning axis"), "cm"),
     "angle": (("How far may the base turn? right,left in degrees, left positive "
                "(one number like 60 means that far both ways)"), "deg"),
-    "z": ("Height above the table, from,to in cm", "cm"),
 }

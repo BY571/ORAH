@@ -45,14 +45,17 @@ def workspace_terms(ws, tip) -> list[tuple[str, float, str, tuple[float, float]]
         return [(a, _outside(v, *getattr(ws, a)), f"gripper_tip {a} {v:.3f} m", getattr(ws, a))
                 for a, v in zip("xyz", (x, y, z), strict=True)]
     dx = x - PAN_AXIS_X_M
-    r = math.hypot(dx, y)
+    flat = math.hypot(dx, y)
+    r = flat if ws.z is not None else math.hypot(flat, z)  # no z: reach in 3D bounds height
     a = math.degrees(math.atan2(y, dx))
     out_deg = min(_outside(a + turn, *ws.angle) for turn in (-360.0, 0.0, 360.0))
-    return [
+    terms = [
         ("radius", _outside(r, *ws.radius), f"gripper_tip radius {r:.3f} m", ws.radius),
-        ("angle", r * math.radians(out_deg), f"gripper_tip angle {a:.1f} deg", ws.angle),
-        ("z", _outside(z, *ws.z), f"gripper_tip z {z:.3f} m", ws.z),
+        ("angle", flat * math.radians(out_deg), f"gripper_tip angle {a:.1f} deg", ws.angle),
     ]
+    if ws.z is not None:
+        terms.append(("z", _outside(z, *ws.z), f"gripper_tip z {z:.3f} m", ws.z))
+    return terms
 
 
 def _kind(ws) -> str:

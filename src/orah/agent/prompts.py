@@ -21,6 +21,14 @@ CRITIC_PROMPT = (
 def _workspace(cfg: OrahConfig) -> str:
     ws = cfg.robot.workspace
     if isinstance(ws, WorkspaceSector):
+        if ws.z is None:
+            return (
+                "Workspace the gripper tip must stay in, around the base's turning axis (the "
+                f"vertical line x = {PAN_AXIS_X_M} m, y = 0): straight distance from the point "
+                f"({PAN_AXIS_X_M}, 0, 0) {list(ws.radius)} m, direction atan2(y, x - "
+                f"{PAN_AXIS_X_M}) {list(ws.angle)} degrees (0 = straight ahead, positive = left),"
+                " and above the table."
+            )
         return (
             "Workspace the gripper tip must stay in, a slice of a ring around the base's turning "
             f"axis (the vertical line x = {PAN_AXIS_X_M} m, y = 0): horizontal distance from that "
