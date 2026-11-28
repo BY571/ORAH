@@ -308,3 +308,16 @@ def test_a_bug_in_the_model_code_is_not_swallowed(tmp_path):
     loop.add_user_message("go")
     with pytest.raises(KeyError):
         loop.step_until({"finish"})
+
+
+def test_model_thinking_is_emitted_for_the_dashboard(tmp_path):
+    from orah.models import Message
+
+    events: list = []
+    think = Message(role="assistant", text="", reasoning="Let me find the green cube first.",
+                    tool_calls=say("", ("finish", {"summary": "x"})).tool_calls)
+    loop = AgentLoop(ScriptedModel([think]), [make_tool("finish", [])], tmp_path / "t.jsonl",
+                     on_event=lambda k, d: events.append((k, d)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert ("thinking", {"text": "Let me find the green cube first."}) in events

@@ -61,10 +61,27 @@ function solvedWord(v) {
 
 function timeline() { return $("timeline"); }
 
+// the agent's thinking and words, newest at the bottom, kept scrolled to the end
+function chat(kind, text) {
+  const box = $("chat");
+  const empty = box.querySelector(".empty");
+  if (empty) empty.remove();
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const msg = el("div", "msg " + kind);
+  msg.appendChild(el("span", "who label", kind === "think" ? "thinking" : "says"));
+  msg.appendChild(el("p", "", String(text || "").trim()));
+  box.appendChild(msg);
+  while (box.children.length > 200) box.firstChild.remove();
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
 function clearTimeline() {
   const tl = timeline();
   tl.innerHTML = "";
   tl.appendChild(el("li", "empty", "Start a run to follow the agent here."));
+  const box = $("chat");
+  box.innerHTML = "";
+  box.appendChild(el("p", "empty", "What the agent thinks and says appears here."));
 }
 
 function addStep(kind, tag, cls) {
@@ -364,7 +381,9 @@ function handle(ev) {
                     running: d.running, t: ev.t };
       renderTimers();
       break;
+    case "thinking": chat("think", d.text); break;
     case "assistant_text": {
+      chat("say", d.text);
       const body = addStep("say", "say");
       body.appendChild(el("p", "say", short(d.text, 600)));
       break;

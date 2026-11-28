@@ -159,6 +159,8 @@ class AgentLoop:
             msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls),
                           reasoning=getattr(msg, "reasoning", None))
             self._add(msg)
+            if msg.reasoning:
+                self._emit("thinking", {"text": msg.reasoning[-2000:]})
             if msg.text:
                 self._emit("assistant_text", {"text": _short(msg.text, "text")})
             if not msg.tool_calls:
