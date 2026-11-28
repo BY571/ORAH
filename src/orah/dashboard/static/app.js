@@ -204,8 +204,9 @@ function renderTech() {
   const t = run.tokens || {};
   let i = 0, o = 0;
   for (const p of ["explore", "inference"]) { i += (t[p] || {}).input || 0; o += (t[p] || {}).output || 0; }
-  $("x-tokens").textContent = `${fmtTokens(i + o)} (${fmtTokens(i)} in, ${fmtTokens(o)} out)`;
-  $("x-context").textContent = run.lastIn === null ? "-" : `${fmtTokens(run.lastIn)} in context`;
+  $("x-tokens").textContent = fmtTokens(i + o);
+  $("x-context").textContent = `${fmtTokens(i)} in · ${fmtTokens(o)} out` +
+    (run.lastIn === null ? "" : ` · last turn ${fmtTokens(run.lastIn)}`);
   const names = Object.entries(run.tools).sort((a, b) => b[1] - a[1]);
   const n = names.reduce((s, [, c]) => s + c, 0);
   $("x-tools").textContent = n ? `${n} (${names.map(([k, c]) => `${k} ${c}`).join(", ")})` : "0";
@@ -348,7 +349,7 @@ function renderTokens() {
   const t = run.tokens || {};
   for (const p of ["explore", "inference"]) {
     const v = t[p] || { input: 0, output: 0 };
-    $(`k-${p}`).textContent = `${fmtTokens(v.input + v.output)} tokens · ${fmtTokens(v.input)} in · ${fmtTokens(v.output)} out`;
+    $(`k-${p}`).textContent = `${fmtTokens(v.input + v.output)} tokens`;
   }
 }
 
