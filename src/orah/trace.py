@@ -17,7 +17,12 @@ def _block(text: str, lang: str = "") -> str:
 
 
 def transcripts(folder: Path) -> list[Path]:
-    return sorted(Path(folder).glob("transcript*.jsonl"), key=lambda p: (p.stat().st_mtime, p.name))
+    """Exploration first (one file across all its segments, so it is written last), then the
+    attempts in order."""
+    def key(p: Path) -> tuple:
+        n = p.stem.rsplit("-", 1)[-1]
+        return (p.name != "transcript.jsonl", int(n) if n.isdigit() else 0, p.name)
+    return sorted(Path(folder).glob("transcript*.jsonl"), key=key)
 
 
 def trace_markdown(folder: Path) -> str:

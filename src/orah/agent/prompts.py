@@ -45,13 +45,23 @@ def _robot_frame(cfg: OrahConfig) -> str:
         "0 (closed) to 100 (open), positions in metres in the robot base frame (x forward, "
         "y left, z up, origin at the base), rotations as roll/pitch/yaw radians.\n"
         f"{_workspace(cfg)} The table is at z = {cfg.robot.table_z} m.\n"
-        "The gripper tip is a fixed point near the fingertips, about 16 cm beyond the wrist "
-        "joint. Its rotation R = Rz(yaw) Ry(pitch) Rx(roll) (extrinsic x, y, z); the fingers "
-        "point along R's third column, so roll, pitch, yaw = (pi, 0, 0) points them straight "
-        "down. Orientation is a soft goal: a move with roll, pitch and yaw tries to match it "
-        "but may come close only, and a move without them keeps roughly the current "
-        "orientation. A move that reports done can still land a centimetre or two from its "
-        "target; every move result gives the tip position it really reached.\n"
+        "The gripper tip is a fixed point at the end of the fixed jaw, about 16 cm beyond "
+        "the wrist joint. It is not between the jaws: the moving jaw swings open to one side "
+        "of it, so an object is grasped when it sits 1 to 3 cm from the tip toward the moving "
+        "jaw. Measure that offset yourself, by looking, before you rely on it.\n"
+        "The tip's rotation is R = Rz(yaw) Ry(pitch) Rx(roll) (extrinsic x, y, z); the fingers "
+        "point along R's third column. Fingers straight down is roll = pi, pitch = 0 and "
+        f"yaw = pan + pi/2, where pan = atan2(y, x - {PAN_AXIS_X_M}) is the direction of the "
+        "target from the base axis. Yaw turns the jaws about the vertical and is set by "
+        "wrist_roll: a yaw near pan, such as (pi, 0, 0) straight ahead, needs more wrist roll "
+        "than the joint has. Fingers down, the tip reaches up to about z = 0.09 m within 0.20 m "
+        "of the base axis, about 0.06 m at 0.25 m, and not at all at 0.30 m: lift closer to "
+        "the base, or lift without the angles.\n"
+        "Orientation is a soft goal: a move with roll, pitch and yaw may only come close to "
+        "them, and a target the arm cannot reach in that orientation is rejected as "
+        "unreachable. A move without angles keeps roughly the current orientation. A move "
+        "that reports done can still land a centimetre or two from its target; every move "
+        "result gives the tip position it really reached.\n"
         "Every move is safety checked by the daemon (joint limits, table, workspace, speed "
         "caps). A rejected move comes back as a tool result with the reason; the arm did not "
         "move, so adjust and retry. If a move comes back stopped or watchdog, the arm halted "
@@ -62,7 +72,9 @@ def _robot_frame(cfg: OrahConfig) -> str:
 
 
 CAMERA_MOUNTS = {
-    "wrist": "on the gripper, moving with it; the jaws are at the bottom of the image",
+    "wrist": ("on the gripper, moving with it; the jaws are at the bottom of the image, and the "
+              "lens is about 11 cm from the fingertips, so something at the fingertips is about "
+              "11 cm from the camera"),
     "overview": "fixed, looking at the robot and the table it works on",
 }
 
@@ -126,12 +138,16 @@ def _tools(tools: Sequence[Any]) -> str:
 
 METHOD = """## How to explore
 Work from first principles and build your understanding step by step. Know before you act:
-1. Scene. Look at every camera. Write down what each one shows, where the robot base is, which objects there are, and what is still unclear. Save it with save_note.
-2. Motion. Move the tip a few centimetres along x, then y, then z, looking after each move. Learn how each robot direction appears in each camera image. Save it.
-3. Gripper. Open and close it; learn what the wrist camera shows when the gripper is above something and how wide it opens.
+1. Scene. Look at every camera. Write down what each one shows, where the robot base is, which objects there are, and what is still unclear.
+2. Motion. Move the tip a few centimetres along x, then y, then z, looking after each move. Learn how each robot direction appears in each camera image.
+3. Gripper. Open and close it above the table and look at the wrist image: find both jaws, which one moves, and where in the image an object must be to end up between the open jaws.
 4. Locate. Before a move, predict where the tip will appear in the image; then move and compare. Turn what you learn into code that maps what you see to robot coordinates, and check it on a new point.
 5. Do. Build the task from small steps you have checked, save each working step as a skill, and request inference as soon as one plan seems plausible: a failed attempt tells you what to fix.
-Run one experiment per hypothesis and say what result you expect before you run it. If two approaches fail, stop and write down what you know before trying a third. Think briefly, then test: the robot answers faster than you can derive it. Save notes and skills as you learn, not at the end: the library is all that survives into the inference attempt and into later runs. After each turn you see how many turns are left in this phase and the tokens used this run; plan for them."""
+Look, do not only compute: when a number and an image disagree, show yourself the image (a crop with a grid helps). Before closing the gripper, look at the wrist image and check that the object is between the two jaws.
+Run one experiment per hypothesis and say what result you expect before you run it. If two approaches fail, stop and write down what you know before trying a third. Think briefly, then test: the robot answers faster than you can derive it. After each turn you see how many turns are left in this phase and the tokens used this run; plan for them."""
+
+NOTES = """## Notes are your memory
+Your context is not a memory: old images and long results drop out of it, and nothing in it reaches the inference attempt or later runs. Notes do. Keep a few notes, one per topic (for example `scene`, `motion`, `gripper`, `camera_map`), and add every finding as soon as you have measured it: what you tried, the numbers, what it means, and what is still open. save_note with `append: true` adds to a note; without it the note is replaced. Read your notes back with read_entry before you plan the next step, after a failure, and before request_inference. A finding that is not in a note is lost."""
 
 
 def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence[Any]) -> str:
@@ -141,13 +157,18 @@ def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence
         "the arm, write and test code with run_python, and save what works with save_skill and "
         "save_note."),
         METHOD,
+        NOTES,
         _robot_frame(cfg),
         _cameras(cfg),
         CODE_API,
         _compute(cfg),
         format_hits(library_hits),
-        ("## Skills\nSaved skills import with `from orah_lib import name` in run_python. After "
-        "save_skill, re-import the skill: names imported earlier still hold the old code."),
+        ("## Skills\nSaved skills import with `from orah_lib import name` in run_python. A skill "
+        "is its own module: `robot`, `cams`, `show`, `np` and `cv2` work in it as in the "
+        "session, but anything else it uses (`time`, your constants, helper functions) must be "
+        "defined or imported in the skill itself. After save_skill, re-import the skill and run "
+        "it once: names imported earlier still hold the old code, and the inference attempt "
+        "only gets what the import gives."),
         _tools(tools),
         ("## How this run works\nExplore freely; when you believe you can solve the task, save "
         "what you need as skills and call `request_inference` with your plan. The operator then "
@@ -164,7 +185,9 @@ def inference_prompt(cfg: OrahConfig, tools: Sequence[Any], plan: str,
         ("You control a real robot arm through tools. This is an inference attempt: solve the "
         "task now using the saved skills from the library. The code kernel is fresh; import "
         "skills with `from orah_lib import name` in run_python. Call `finish` with a short "
-        "summary when done (or when you cannot continue); a judge then checks the scene."),
+        "summary when done (or when you cannot continue); a judge then checks the scene. "
+        "Read the notes listed below with read_entry first: they hold what exploration "
+        "measured."),
         "## Plan written during exploration\n" + plan,
         format_hits(library_hits),
         _robot_frame(cfg),

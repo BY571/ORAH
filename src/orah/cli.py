@@ -38,6 +38,24 @@ def parse_tokens(value: str | None) -> int | None:
     return int(n) or None
 
 
+def turn_limits(max_steps: int | None, explore_steps: int | None,
+                budget: int | None) -> tuple[int, int]:
+    """(inference, explore) turn limits. Unset ones are 40 and 80, or off with a token limit,
+    so tokens are the only budget of a benchmark run."""
+    from orah.agent.loop import NO_TURN_LIMIT
+
+    off = budget is not None
+    return (max_steps if max_steps is not None else (NO_TURN_LIMIT if off else 40),
+            explore_steps if explore_steps is not None else (NO_TURN_LIMIT if off else 80))
+
+
+MaxStepsOpt = typer.Option(None, "--max-steps",
+                           help="Model turns per inference attempt (default 40; off with "
+                                "--max-tokens).")
+ExploreStepsOpt = typer.Option(None, "--explore-steps",
+                               help="Model turns per explore segment; at the limit the operator "
+                                    "grants more or ends (default 80; off with --max-tokens).")
+
 MaxTokensOpt = typer.Option(None, "--max-tokens",
                             help="Token limit for the whole run (input + output), e.g. 10M; the "
                                  "run ends as not solved when it is reached. Default: none.")
@@ -229,10 +247,8 @@ def task_cmd(
     agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
     judge: str = typer.Option("human", "--judge", help="human, critic or both."),
     critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
-    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
-    explore_steps: int = typer.Option(
-        80, "--explore-steps",
-        help="Model turns per explore segment; at the limit the operator grants more or ends."),
+    max_steps: int | None = MaxStepsOpt,
+    explore_steps: int | None = ExploreStepsOpt,
     max_tokens: str | None = MaxTokensOpt,
     config: Path | None = ConfigOpt,
 ) -> None:
@@ -242,6 +258,7 @@ def task_cmd(
     except typer.BadParameter as exc:
         typer.echo(str(exc))
         raise typer.Exit(2) from None
+    max_steps, explore_steps = turn_limits(max_steps, explore_steps, budget)
     from orah import paths
     from orah.agent.engine import RunEngine, RunRefused, TerminalGate, drop_env_for
     from orah.agent.tasks import resolve_task
@@ -324,8 +341,8 @@ def task_cmd(
 def dashboard(
     agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
     critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
-    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
-    explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
+    max_steps: int | None = MaxStepsOpt,
+    explore_steps: int | None = ExploreStepsOpt,
     host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
     port: int = typer.Option(8766, "--port", help="Bind port."),
     max_tokens: str | None = MaxTokensOpt,
@@ -337,6 +354,7 @@ def dashboard(
     except typer.BadParameter as exc:
         typer.echo(str(exc))
         raise typer.Exit(2) from None
+    max_steps, explore_steps = turn_limits(max_steps, explore_steps, budget)
     from orah import paths
     from orah.agent.engine import RunEngine, drop_env_for
     from orah.config import ConfigError, load_config
@@ -427,8 +445,8 @@ def _open_browser(link: str) -> None:
 def run(
     agent: str | None = typer.Option(None, "--agent", help="Agent from the config (default: default_agent)."),
     critic_agent: str | None = typer.Option(None, "--critic-agent", help="Agent used as critic (default: the actor)."),
-    max_steps: int = typer.Option(40, "--max-steps", help="Model turns per inference attempt."),
-    explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
+    max_steps: int | None = MaxStepsOpt,
+    explore_steps: int | None = ExploreStepsOpt,
     host: str = typer.Option("127.0.0.1", "--host", help="Dashboard bind address."),
     port: int = typer.Option(8766, "--port", help="Dashboard port."),
     library: str = typer.Option("ask", "--library",

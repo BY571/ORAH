@@ -55,7 +55,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 
 ## How a run works
 
-1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. You can send it messages from the dashboard. When it thinks it can solve the task, it asks for inference with a plan.
+1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. It keeps its findings in notes, its memory beyond the context; the budget line reminds it when it has not written one for a while. You can send it messages from the dashboard. When it thinks it can solve the task, it asks for inference with a plan.
 2. **You accept.** Reset the scene, then **Accept**, or **Reject** with a note for the agent.
 3. **Inference.** A fresh context and a fresh kernel. Only what the agent saved to the library carries over.
 4. **Judging.** By you, by a critic model looking at fresh camera images, or both.
@@ -68,7 +68,7 @@ Explore and inference are timed separately and stored in each run's `meta.json`.
 
 The dashboard streams the conversation with the agent: prompts, its thinking (live with local models), its words, tool calls, results and camera images. A second tab shows the event log. Above it: phase, timers, tokens, tool calls and library size. Below it, a box to message the agent; it reads the message at its next turn, and messages during inference are recorded, since that attempt had help. On the left: **Resume**, **Move home**, **Relax** (asks you to support the arm), **End run**, and the history per task. The gear switches color themes.
 
-`orah run` asks whether to reuse the library of saved skills and notes or start fresh (the old one is archived in `library-archive/`, never deleted); skip the question with `--library reuse` or `--library fresh`. **Save reasoning trace** in the dashboard (or *trace* in the history) downloads a run's full conversation as Markdown: prompts, the model's thinking, its words, tool calls and results. For benchmarks, `--max-tokens 10M` caps the whole run (input plus output, explore and inference); at the limit the run ends as not solved, and the limit is stored with its timing. It also takes `--agent`, `--critic-agent`, `--explore-steps` (default 80, the run pauses for you at the limit) and `--max-steps` (default 40 per inference attempt).
+`orah run` asks whether to reuse the library of saved skills and notes or start fresh (the old one is archived in `library-archive/`, never deleted); skip the question with `--library reuse` or `--library fresh`. **Save reasoning trace** in the dashboard (or *trace* in the history) downloads a run's full conversation as Markdown: prompts, the model's thinking, its words, tool calls and results. For benchmarks, `--max-tokens 10M` caps the whole run (input plus output, explore and inference); at the limit the run ends as not solved, and the limit is stored with its timing. It also takes `--agent`, `--critic-agent`, `--explore-steps` (default 80, the run pauses for you at the limit) and `--max-steps` (default 40 per inference attempt); with `--max-tokens` both turn limits are off unless you set them, so tokens are the only budget.
 
 For development, each part also runs on its own: `orahd` (the daemon that owns the arm and cameras), `orah dashboard` (uses a running `orahd`, or starts one), and `orah task "stack the red block on the blue block" --judge both` (one run in the terminal, no dashboard).
 </details>

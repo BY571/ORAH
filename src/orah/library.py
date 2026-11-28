@@ -123,14 +123,19 @@ class Library:
         return Entry("skill", name, description, list(tags), code, uses)
 
     def save_note(self, name: str, text: str, tags: list[str],
-                  run_id: str | None) -> Entry:
+                  run_id: str | None, append: bool = False) -> Entry:
+        """Write a note; with `append`, add `text` as a new paragraph to an existing one."""
         _check_strs(name=name, text=text, tags=tags)
         if not _NOTE_NAME.match(name):
             raise ValueError(f"invalid note name {name!r}")
         index = self._load()
         self._check_free(index, name, "note")
+        path = self.notes / f"{name}.md"
+        if append and name in index and path.exists():
+            text = path.read_text(encoding="utf-8").rstrip() + "\n\n" + text
+            tags = list(dict.fromkeys([*index[name]["tags"], *tags]))
         uses = index.get(name, {}).get("uses", [])
-        _atomic_write(self.notes / f"{name}.md", text)
+        _atomic_write(path, text)
         created = index[name]["created_in"] if name in index else run_id
         index[name] = {"kind": "note", "description": "", "tags": list(tags),
                        "uses": uses, "created_in": created}

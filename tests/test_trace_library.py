@@ -26,6 +26,21 @@ def test_trace_has_prompts_reasoning_calls_and_results(tmp_path):
     assert positions == sorted(positions)
 
 
+def test_trace_puts_exploration_before_the_attempts(tmp_path):
+    import os
+
+    from orah.trace import transcripts
+
+    folder = tmp_path / "r1"
+    folder.mkdir()
+    for i, name in enumerate(["transcript-attempt-10.jsonl", "transcript-attempt-2.jsonl",
+                              "transcript.jsonl"]):
+        (folder / name).write_text("")
+        os.utime(folder / name, (1000 + i, 1000 + i))  # exploration written last, as in a run
+    assert [p.name for p in transcripts(folder)] == [
+        "transcript.jsonl", "transcript-attempt-2.jsonl", "transcript-attempt-10.jsonl"]
+
+
 def test_fresh_archives_the_library_and_reuse_keeps_it(tmp_path):
     root = tmp_path / "library"
     Library(root).save_note("n1", "text", [], run_id="r")

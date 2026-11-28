@@ -234,6 +234,15 @@ def test_save_note_and_missing_entry(tools):
     assert "no matches" in tools["search_library"].handler({"query": "qqq"}).text
 
 
+def test_save_note_append_via_tool(tools):
+    tools["save_note"].handler({"name": "scene", "text": "a", "tags": []})
+    res = tools["save_note"].handler({"name": "scene", "text": "b", "append": True})
+    assert res.text.startswith("added to note scene")
+    assert tools["read_entry"].handler({"name": "scene"}).text.endswith("a\n\nb")
+    assert tools["save_note"].handler({"name": "scene", "text": "c",
+                                       "append": "yes"}).text.startswith("error")
+
+
 def test_finish(tools):
     assert "all done" in tools["finish"].handler({"summary": "all done"}).text
 

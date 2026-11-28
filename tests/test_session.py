@@ -224,6 +224,18 @@ def test_saved_skills_importable_and_reloaded(data_dir, session):
     assert r.stdout.strip() == "2.0"
 
 
+def test_saved_skills_see_the_preloads(data_dir, session):
+    # a skill written in the session uses robot, cams, np, ... without importing them
+    lib = Library(data_dir / "library")
+    lib.save_skill("probe", "def probe():\n    return [type(o).__name__ for o in "
+                   "(robot, cams, np.zeros(1), cv2, show)]\n", "probe", [], None)
+    r = session.run("from orah_lib import probe\nprint(probe())")
+    assert r.error is None, r.error
+    assert r.stdout.strip() == "['Robot', 'Cameras', 'ndarray', 'module', 'function']"
+    r = session.run("import orah_lib.probe as m\nprint('robot' in vars(m))")
+    assert r.stdout.strip() == "False"  # found through builtins, not copied into the module
+
+
 def test_shutdown_leaves_no_kernel_process(live_daemon, data_dir):
     url, _ = live_daemon
     s = CodeSession(url, None)

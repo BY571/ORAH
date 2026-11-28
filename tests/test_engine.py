@@ -794,6 +794,43 @@ def test_token_limit_ends_the_run_as_not_solved(live_daemon, tmp_path):
     robot.close()
 
 
+def test_turn_limits_are_off_by_default_with_a_token_limit():
+    from orah.agent.loop import NO_TURN_LIMIT
+    from orah.cli import turn_limits
+
+    assert turn_limits(None, None, None) == (40, 80)
+    assert turn_limits(None, None, 10_000_000) == (NO_TURN_LIMIT, NO_TURN_LIMIT)
+    assert turn_limits(25, None, 10_000_000) == (25, NO_TURN_LIMIT)  # explicit ones stay
+    assert turn_limits(None, 30, None) == (40, 30)
+
+
+def test_budget_line_reminds_to_write_notes(live_daemon, tmp_path):
+    from orah.agent.engine import NOTE_REMINDER_TURNS
+    from orah.sdk import Robot
+
+    url, app = live_daemon
+    cfg = daemon_config()
+    robot = Robot(url, client="agent")
+    session = FakeSession([])
+    lib = Library(tmp_path / "lib")
+    n = NOTE_REMINDER_TURNS
+    script = ([say("", ("robot_state", {})) for _ in range(n)]
+              + [say("", ("save_note", {"name": "scene", "text": "x"}))]
+              + [say("", ("robot_state", {})), say("", ("finish", {}))])
+    eng = RunEngine(cfg, ScriptedModel(script), None, lambda rid: build_tools(
+        ToolContext(robot, FakeCams(), session, lib, cfg, rid)), session, robot, FakeCams(),
+        lib, Gate(Clock()), "human", lambda e: None, runs_dir=app.state.runs.runs_dir,
+        explore_steps=n + 5)
+    eng.run(TASK)
+    tools = [json.loads(line)["text"] for line in
+             (eng.folder / "transcript.jsonl").read_text().splitlines()
+             if json.loads(line)["role"] == "tool"]
+    hint = "add what you found to a note"
+    assert hint not in tools[n - 2] and f"no note written in {n} turns" in tools[n - 1]
+    assert hint not in tools[n] and hint not in tools[n + 1]  # save_note reset the count
+    robot.close()
+
+
 def test_max_tokens_parses_k_and_m():
     from orah.cli import parse_tokens
 

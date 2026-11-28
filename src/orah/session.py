@@ -1,7 +1,7 @@
 """Persistent Python code session: the kernel behind the agent's `run_python` tool.
 
-State persists between cells. `robot`, `cams`, `np`, `cv2` and `show(img)` are preloaded;
-images passed to `show` (and any other `image/png` display output) come back in
+State persists between cells. `robot`, `cams`, `np`, `cv2` and `show(img)` are preloaded
+(also as builtins, so saved skills see them without importing); images passed to `show` (and any other `image/png` display output) come back in
 `ExecResult.images`. The skill library's `skills/` folder is on `sys.path`, so
 `from orah_lib import name` works, and newly saved or overwritten skills are picked up on the
 next cell.
@@ -84,6 +84,13 @@ def show(img):
     if not ok:
         raise ValueError("PNG encoding failed")
     display({{"image/png": base64.b64encode(buf.tobytes()).decode("ascii")}}, raw=True)
+
+
+# saved skills are modules of their own: make the preloads visible inside them too
+import builtins as _orah_builtins
+for _orah_name in ("robot", "cams", "show", "np", "cv2"):
+    setattr(_orah_builtins, _orah_name, globals()[_orah_name])
+del _orah_builtins, _orah_name
 '''
 
 # Drop the cached skill package so saved and overwritten skills import fresh.

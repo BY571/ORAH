@@ -33,3 +33,29 @@ def test_explore_prompt_gives_method_api_and_conventions():
     # the inference attempt gets the API and conventions, but not the exploration method
     inf = inference_prompt(cfg, [], "plan", [])
     assert "robot.move_joints(*, speed=1.0, **joints)" in inf and "## How to explore" not in inf
+
+
+def test_robot_frame_gives_reachable_fingers_down_and_jaw_geometry():
+    from orah.agent.prompts import inference_prompt
+
+    cfg = load_config(EXAMPLE)
+    for text in (explore_prompt(cfg, [], []), inference_prompt(cfg, [], "plan", [])):
+        # (pi, 0, 0) is out of wrist_roll's range ahead of the arm; pan + pi/2 is reachable
+        assert "yaw = pan + pi/2, where pan = atan2(y, x - 0.0388)" in text
+        assert "points them straight down" not in text
+        assert "at the end of the fixed jaw" in text and "It is not between the jaws" in text
+        assert "rejected as unreachable" in text and "about 0.06 m at 0.25 m" in text
+        assert "lens is about 11 cm from the fingertips" in text
+        assert "`robot`, `cams`, `show`, `np` and `cv2` work in it" in text or "## Skills" not in text
+
+
+def test_notes_are_presented_as_memory_in_explore_only():
+    from orah.agent.prompts import inference_prompt
+
+    cfg = load_config(EXAMPLE)
+    text = explore_prompt(cfg, [], [])
+    assert "## Notes are your memory" in text and "`append: true`" in text
+    assert "check that the object is between the two jaws" in text
+    inf = inference_prompt(cfg, [], "plan", [])
+    assert "## Notes are your memory" not in inf
+    assert "Read the notes listed below with read_entry first" in inf

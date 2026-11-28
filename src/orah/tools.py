@@ -269,8 +269,14 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
             "re-import it, because names imported earlier still hold the old code.")
 
     def save_note(args: dict) -> ToolResult:
-        e = ctx.library.save_note(_str(args, "name"), _str(args, "text"), _tags(args), ctx.run_id)
-        return ToolResult(f"saved note {e.name}; read it back with read_entry.")
+        append = args.get("append", False)
+        if not isinstance(append, bool):
+            raise _Bad("append must be true or false")
+        e = ctx.library.save_note(_str(args, "name"), _str(args, "text"), _tags(args),
+                                  ctx.run_id, append=append)
+        how = "added to" if append else "saved"
+        return ToolResult(f"{how} note {e.name} ({len(e.body):,} characters); read it back "
+                          "with read_entry.")
 
     def finish(args: dict) -> ToolResult:
         return ToolResult(f"finished: {_str(args, 'summary')}")
@@ -341,9 +347,13 @@ def build_tools(ctx: ToolContext) -> list[Tool]:
          _schema({"name": {"type": "string", "description": "Python identifier."},
                   "code": {"type": "string"}, "description": {"type": "string"}, "tags": tags},
                  ["name", "code", "description"]), save_skill),
-        ("save_note", ("Save a note (a fact or lesson learned, e.g. measured positions) to the "
-         "library for later runs."),
-         _schema({"name": {"type": "string"}, "text": {"type": "string"}, "tags": tags},
+        ("save_note", ("Save a note to the library: a finding, a measurement, a lesson. Notes "
+         "are your memory: they outlast your context and reach the inference attempt and later "
+         "runs. With append true the text is added to the note; otherwise it replaces it."),
+         _schema({"name": {"type": "string", "description": "Identifier, e.g. gripper."},
+                  "text": {"type": "string"}, "tags": tags,
+                  "append": {"type": "boolean",
+                             "description": "Add to the note instead of replacing it."}},
                  ["name", "text"]), save_note),
         ("finish", ("End the run. Call once the task is done or you cannot continue, with a short "
          "summary of what you did and the outcome."),

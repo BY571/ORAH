@@ -402,3 +402,14 @@ def test_budget_line_follows_only_the_last_result_of_a_turn(tmp_path):
     assert "turns left" not in tools[0]
     assert tools[1].endswith("\n[turns left in this phase: 9; tokens used this run: 1,500 of "
                              "10,000 (15%)]")
+
+
+def test_budget_line_leaves_out_turns_when_there_is_no_turn_limit(tmp_path):
+    from orah.agent.loop import NO_TURN_LIMIT
+
+    model = ScriptedModel([say("", ("observe", {})), say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", []), make_tool("finish", [])],
+                     tmp_path / "t.jsonl", max_steps=NO_TURN_LIMIT, status=lambda: "tokens 5")
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert next(m.text for m in loop.messages if m.role == "tool").endswith("\n[tokens 5]")

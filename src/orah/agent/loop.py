@@ -41,6 +41,7 @@ MAX_MOVE_ERRORS = 2  # consecutive move "error" results that halt the loop (R50)
 MODEL_ERROR = "model error"  # prefix of a halt reason when the model call failed
 # a failed model call (server down, timeout, rejected request) pauses the run, not ends it
 _MODEL_ERRORS = (ModelError, openai.APIError, anthropic.APIError)
+NO_TURN_LIMIT = 1_000_000  # a turn limit this high is off: the budget line leaves it out
 MAX_RESULT_CHARS = 8_000  # of each tool result's text in the model context (full in transcript)
 
 
@@ -208,7 +209,7 @@ class AgentLoop:
                     self._pending = (call.id, rest)
                     return LoopOutcome("tool", call.name, call.args, steps, call.id)
                 last = i == len(msg.tool_calls) - 1
-                res = self._execute(call, self._status_line(steps) if last else "")
+                res = self._execute(call, (lambda s=steps: self._status_line(s)) if last else None)
                 reason = _halt_reason(call.name, res) or self._move_error_halt(res)
                 if reason is None and self.halt_check is not None:
                     reason = self.halt_check(call.name, res)
@@ -233,13 +234,14 @@ class AgentLoop:
 
     def _status_line(self, steps: int) -> str:
         """Budget the model can see: model turns left in this phase, plus the caller's status."""
-        parts = [f"turns left in this phase: {max(self.max_steps - steps, 0)}"]
+        parts = ([f"turns left in this phase: {max(self.max_steps - steps, 0)}"]
+                 if self.max_steps < NO_TURN_LIMIT else [])
         extra = self.status() if self.status else None
         if extra:
             parts.append(extra)
-        return "\n[" + "; ".join(parts) + "]"
+        return "\n[" + "; ".join(parts) + "]" if parts else ""
 
-    def _execute(self, call, suffix: str = "") -> ToolResult:
+    def _execute(self, call, suffix: Callable[[], str] | None = None) -> ToolResult:
         self._emit("tool_call", {"name": call.name, "args": _short(call.args)})
         tool = self.by_name.get(call.name)
         if tool is None:
@@ -256,7 +258,7 @@ class AgentLoop:
                 frames.append(self._save_frame(f"{label} @ step {self.step}", rgb, n))
             except Exception as exc:  # noqa: BLE001
                 res = ToolResult(res.text + f"\nimage {label!r} could not be encoded: {exc}")
-        self._add(Message(role="tool", text=res.text + suffix, images=frames, tool_call_id=call.id))
+        self._add(Message(role="tool", text=res.text + (suffix() if suffix else ""), images=frames, tool_call_id=call.id))
         self._emit("tool_result", {"name": call.name, "text": _short(res.text),
                                    "images": [f.path for f in frames]})
         return res

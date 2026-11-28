@@ -87,6 +87,16 @@ def test_index_write_is_atomic_and_valid(tmp_path):
     json.loads((tmp_path / "index.json").read_text())
 
 
+def test_note_append_adds_a_paragraph_and_merges_tags(tmp_path):
+    lib = Library(tmp_path)
+    lib.save_note("gripper", "jaws at the bottom", ["gripper"], "r1")
+    e = lib.save_note("gripper", "moving jaw is on the left", ["camera"], "r1", append=True)
+    assert e.body == "jaws at the bottom\n\nmoving jaw is on the left"
+    assert Library(tmp_path).read("gripper").tags == ["gripper", "camera"]
+    assert lib.save_note("fresh", "first", [], "r1", append=True).body == "first"  # new note
+    assert lib.save_note("gripper", "replaced", [], "r1").body == "replaced"
+
+
 def test_skill_note_name_collision_rejected(tmp_path):
     lib = Library(tmp_path)
     lib.save_note("pick_cube", "text", [], None)

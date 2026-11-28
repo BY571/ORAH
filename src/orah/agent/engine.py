@@ -48,6 +48,7 @@ PHASES = ("explore", "awaiting_acceptance", "inference", "judging", "paused", "d
 JUDGE_MODES = ("human", "critic", "both")
 ENDED_BY_OPERATOR = "ended by the operator"
 STEP_LIMIT_REASON = "explore step limit reached"
+NOTE_REMINDER_TURNS = 8  # explore turns without save_note before the budget line reminds
 
 REQUEST_INFERENCE = Tool(
     "request_inference",
@@ -291,6 +292,7 @@ class RunEngine:
         self._cancel = threading.Event()
         self.max_tokens = max_tokens  # whole run (explore + inference); None = no limit
         self._budget_hit = False
+        self._turns_since_note = 0  # explore turns since the agent last wrote a note
         self._inbox: list[tuple[str, str]] = []  # (phase written in, text)
         self._inbox_lock = threading.Lock()
         self.run_id: str | None = None
@@ -564,10 +566,18 @@ class RunEngine:
         return sum(v["input"] + v["output"] for v in self.tokens.values())
 
     def _budget_status(self) -> str:
+        """Appended to the last tool result of every turn (see AgentLoop.status)."""
         used = self._tokens_used()
         if self.max_tokens:
-            return f"tokens used this run: {used:,} of {self.max_tokens:,} ({100 * used / self.max_tokens:.0f}%)"
-        return f"tokens used this run: {used:,}"
+            line = f"tokens used this run: {used:,} of {self.max_tokens:,} ({100 * used / self.max_tokens:.0f}%)"
+        else:
+            line = f"tokens used this run: {used:,}"
+        if self.phase != "inference":
+            self._turns_since_note += 1
+            if self._turns_since_note >= NOTE_REMINDER_TURNS:
+                line += (f"; no note written in {self._turns_since_note} turns: add what you "
+                         "found to a note with save_note (append true)")
+        return line
 
     def _budget_note(self) -> str:
         return f"token limit reached ({self._tokens_used():,} of {self.max_tokens:,})"
@@ -624,6 +634,16 @@ class RunEngine:
                          inbox=self._take_inbox, status=self._budget_status)
 
     def _wrap(self, tool: Tool) -> Tool:
+        if tool.name == "save_note":
+            note = tool.handler
+
+            def noted(args: dict) -> ToolResult:
+                res = note(args)
+                if not res.text.startswith("error"):
+                    self._turns_since_note = 0
+                return res
+
+            return Tool(tool.name, tool.description, tool.schema, noted)
         if tool.name != "run_python":
             return tool
         inner = tool.handler
