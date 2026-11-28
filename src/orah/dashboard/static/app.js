@@ -196,6 +196,8 @@ function onVerdict(d) {
   body.appendChild(el("p", "result", parts.join(" · ")));
   const why = v.note || v.reasons;
   if (why) body.appendChild(el("p", "say", short(why, 500)));
+  const critic = v.critic && v.critic.reasons;  // --judge both: the critic's side, e.g. its error
+  if (critic) body.appendChild(el("p", "say", `critic: ${short(critic, 500)}`));
 }
 
 // ---- phase, timers, action panel --------------------------------------------------------

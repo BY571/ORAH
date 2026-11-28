@@ -78,7 +78,8 @@ def critic_verdict(model: Any, task: str, cams: Any, robot: Any) -> dict:
     try:
         reply = model.complete(messages, [])
     except Exception as exc:  # noqa: BLE001 - a failed critic is an unknown verdict
-        return {"solved": None, "reasons": f"critic failed: {exc}", "judge": "critic"}
+        return {"solved": None, "reasons": f"critic failed: {type(exc).__name__}: {exc}",
+                "judge": "critic"}
     return parse_critic(reply.text)
 
 

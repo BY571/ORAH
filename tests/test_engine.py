@@ -433,6 +433,40 @@ def test_critic_and_both_modes(env):
     assert critic.calls[0][1] == []
 
 
+def _broken_critic():
+    from orah.models import ModelError
+
+    def fail(_messages, _tools):
+        raise ModelError("the server answered 400: no")
+    return ScriptedModel([fail])
+
+
+def test_critic_model_error_counts_as_not_solved_and_returns_to_explore(env):
+    eng, model, _gate = env.build(
+        [say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"})),
+         say("", ("finish", {"summary": "giving up"}))],
+        {"accept": [("accept", None)]}, judge_mode="critic", critic=_broken_critic())
+    res = eng.run(TASK)
+    v = res.attempts[0].verdict
+    assert v["solved"] is None and v["judge"] == "critic"
+    assert v["reasons"].startswith("critic failed: ModelError: the server answered 400: no")
+    back = [m for m in model.calls[2][0] if m.role == "tool"][-1]
+    assert "not solved" in back.text and "critic failed: ModelError" in back.text
+    verdicts = [e.data for e in env.events if e.kind == "verdict"]
+    assert "critic failed" in verdicts[0]["verdict"]["reasons"]
+
+
+def test_with_both_judges_a_critic_error_leaves_the_human_verdict_deciding(env):
+    eng, _model, _gate = env.build(
+        [say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"}))],
+        {"accept": [("accept", None)], "verdicts": [SOLVED]}, judge_mode="both",
+        critic=_broken_critic())
+    res = eng.run(TASK)
+    v = res.attempts[0].verdict
+    assert res.solved is True and v["solved"] is True and v["critic_agrees"] is None
+    assert v["critic"]["reasons"].startswith("critic failed: ModelError")
+
+
 def test_library_use_recorded_after_verdict(env):
     eng, _model, _gate = env.build(
         [say("", ("run_python", USE_SKILL)),  # explore use: not recorded

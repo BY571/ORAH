@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from typing import Any
 
 import openai
@@ -98,6 +99,18 @@ def _strip_think(text: str) -> str:
     return text
 
 
+RATE_LIMIT_WAIT_S = 2.0  # before retrying a 429 without a usable Retry-After
+MAX_RATE_LIMIT_WAIT_S = 10.0
+
+
+def _retry_after(exc: openai.APIStatusError) -> float:
+    try:
+        wait = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        return RATE_LIMIT_WAIT_S
+    return min(max(wait, 0.0), MAX_RATE_LIMIT_WAIT_S)
+
+
 def _server_message(exc: openai.APIStatusError) -> str:
     """What the server said, without the SDK's "Error code: 400 - " prefix."""
     body = exc.body
@@ -130,7 +143,10 @@ class OpenAICompatModel:
             return self.client.chat.completions.create(**kwargs)
         except openai.APITimeoutError:
             raise  # already waited timeout_s; a second wait helps nobody
-        except (openai.APIConnectionError, openai.InternalServerError, openai.RateLimitError):
+        except openai.RateLimitError as exc:
+            time.sleep(_retry_after(exc))
+            return self.client.chat.completions.create(**kwargs)
+        except (openai.APIConnectionError, openai.InternalServerError):
             return self.client.chat.completions.create(**kwargs)
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:

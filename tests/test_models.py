@@ -504,7 +504,33 @@ def test_a_turn_with_only_tool_calls_is_not_retried():
     assert out.tool_calls and len(server.bodies) == 1
 
 
-def test_rate_limit_is_retried_once():
+def test_rate_limit_is_retried_once(monkeypatch):
+    import orah.models.openai_compat as oc
+
+    monkeypatch.setattr(oc.time, "sleep", lambda _s: None)
     server = Flaky([429])
     out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
     assert out.text == "ok" and server.calls == 2
+
+
+@pytest.mark.parametrize("headers, wait", [({"retry-after": "3"}, 3.0), ({"retry-after": "60"}, 10.0),
+                                           ({}, 2.0), ({"retry-after": "soon"}, 2.0)])
+def test_rate_limit_waits_for_retry_after_capped(monkeypatch, headers, wait):
+    import orah.models.openai_compat as oc
+
+    slept = []
+    monkeypatch.setattr(oc.time, "sleep", slept.append)
+    replies = [httpx2.Response(429, json={"error": {"message": "slow down"}}, headers=headers),
+               httpx2.Response(200, json=_openai_reply({"role": "assistant", "content": "ok"}))]
+    client = httpx2.Client(transport=httpx2.MockTransport(lambda _r: replies.pop(0)))
+    out = make_model(_local_cfg(), client).complete([Message(role="user", text="x")], [])
+    assert out.text == "ok" and slept == [wait]
+
+
+def test_5xx_retry_does_not_wait(monkeypatch):
+    import orah.models.openai_compat as oc
+
+    slept = []
+    monkeypatch.setattr(oc.time, "sleep", slept.append)
+    make_model(_local_cfg(), Flaky([500]).client).complete([Message(role="user", text="x")], [])
+    assert slept == []
