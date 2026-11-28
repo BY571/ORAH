@@ -1,6 +1,6 @@
 # ORAH
 
-**Open Robot Agent Harness.** ORAH lets an LLM agent control an SO-101 arm. The agent sees through your cameras, moves the arm (every move is safety checked), writes and runs Python, and keeps a library of skills between runs. Drive it from a web dashboard, from `orah run`, or connect a coding agent such as Claude Code over MCP.
+**Open Robot Agent Harness.** ORAH lets an LLM agent control an SO-101 arm. The agent sees through your cameras, moves the arm (every move is safety checked), writes and runs Python, and keeps a library of skills between runs. Follow and steer it from a web dashboard (`orah run`), or connect a coding agent such as Claude Code over MCP. It works with Claude over the API or with a local model.
 
 ## Quick start
 
@@ -11,16 +11,16 @@ You need an SO-101 follower arm, two USB webcams (wrist and overview), Linux, Py
 - The arm is plugged in by USB and its power supply is on.
 - Both cameras are plugged in: the wrist camera sits on the gripper, the overview camera sees the table.
 - A lerobot calibration file, if you already calibrated the arm with lerobot. It lives in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`. Setup finds it there; if you have none, setup walks you through calibrating by hand.
-- An Anthropic API key: [console.anthropic.com](https://console.anthropic.com), Settings, API keys.
+- A model: an Anthropic API key ([console.anthropic.com](https://console.anthropic.com), Settings, API keys), or a local model server (see *Local models* below).
 
 ```bash
 git clone https://github.com/BY571/ORAH.git orah && cd orah
 uv sync && source .venv/bin/activate   # needed in every new terminal
-export ANTHROPIC_API_KEY=...
+export ANTHROPIC_API_KEY=...         # not needed with a local model
 
-orah setup       # arm port, cameras, calibration, workspace
+orah setup       # arm port, cameras, calibration, workspace, model
 orah doctor      # repeat until every line says ok
-orah run         # starts everything and opens the dashboard; Ctrl+C stops it all
+orah run         # starts the daemon and the dashboard and opens it; Ctrl+C stops it all
 ```
 
 In the dashboard press **Baseline**, then **Start run**. The baseline task is *place the green cube in the grey bin*. Put both in view of the arm first.
@@ -34,7 +34,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
   - *overview:* the robot and the whole table area it works on are well visible, and the image looks upright to you.
 - **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
 - **Go back:** type `b` at any prompt to return to the previous step. Nothing is written until you say yes to the summary at the end.
-- **Workspace:** where the gripper tip may go: a reach from the base in cm (12 to 35) and how far the base may turn in degrees (60 each way). The tip always stays above the table. Setup shows it from above. With a calibration chosen, type `t` to teach it by moving the arm by hand.
+- **Workspace:** where the gripper tip may go: a reach from the base in cm (12 to 35) and how far the base may turn in degrees (60 each way). The tip always stays above the table. Enter accepts these defaults; `c` changes the numbers, `p` shows a picture from above, and with a calibration chosen `t` teaches it by moving the arm by hand.
 - **Config** is written to `~/.config/orah/config.yaml`. Setup refuses to run while `orahd` is running.
 - **Doctor fixes:**
   - *port not found*: check the cable, `ls /dev/ttyACM*`, and join the `dialout` group;
@@ -55,7 +55,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 
 ## How a run works
 
-1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. When it thinks it can solve the task, it asks for inference with a plan.
+1. **Explore.** The agent looks around, learns how commands move the arm, writes and tests code, and saves skills. You can send it messages from the dashboard. When it thinks it can solve the task, it asks for inference with a plan.
 2. **You accept.** Reset the scene, then **Accept**, or **Reject** with a note for the agent.
 3. **Inference.** A fresh context and a fresh kernel. Only what the agent saved to the library carries over.
 4. **Judging.** By you, by a critic model looking at fresh camera images, or both.
@@ -66,7 +66,7 @@ Explore and inference are timed separately and stored in each run's `meta.json`.
 <details>
 <summary>Dashboard, and running parts separately</summary>
 
-The dashboard streams the conversation with the agent (prompts, thinking, words, tool calls, results and camera images), with the phase, timers, tokens, tool calls and library size above it, the gate buttons, **Stop**, **Resume**, **Move home**, **Relax**, **End run**, and the history per task.
+The dashboard streams the conversation with the agent: prompts, its thinking (live with local models), its words, tool calls, results and camera images. A second tab shows the event log. Above it: phase, timers, tokens, tool calls and library size. Below it, a box to message the agent; it reads the message at its next turn, and messages during inference are recorded, since that attempt had help. On the left: **Resume**, **Move home**, **Relax** (asks you to support the arm), **End run**, and the history per task. The gear switches color themes.
 
 `orah run` asks whether to reuse the library of saved skills and notes or start fresh (the old one is archived in `library-archive/`, never deleted); skip the question with `--library reuse` or `--library fresh`. **Save reasoning trace** in the dashboard (or *trace* in the history) downloads a run's full conversation as Markdown: prompts, the model's thinking, its words, tool calls and results. For benchmarks, `--max-tokens 10M` caps the whole run (input plus output, explore and inference); at the limit the run ends as not solved, and the limit is stored with its timing. It also takes `--agent`, `--critic-agent`, `--explore-steps` (default 80, the run pauses for you at the limit) and `--max-steps` (default 40 per inference attempt).
 
@@ -82,7 +82,7 @@ With `orahd` running:
 claude mcp add orah -- orah mcp     # or the full path: /path/to/orah/.venv/bin/orah mcp
 ```
 
-The client gets the same tools as ORAH's own agent, plus `start_run` and `end_run` to open and close a logged run. The explore and inference phases belong to the dashboard and `orah run`.
+The client gets the same tools as ORAH's own agent, plus `start_run` and `end_run` to open and close a logged run. The explore and inference phases belong to `orah run`.
 
 Claude Code has a shell, so stop it from clearing your stops. Add this to `.claude/settings.json`:
 
@@ -101,7 +101,7 @@ Any server that speaks the OpenAI chat completions API with tool calls and image
 
 Read this before an agent moves a real arm.
 
-- **`orah stop`** (or Stop in the dashboard) halts the arm and holds it. The stop stays latched until **you** run `orah resume`. The agent cannot resume.
+- **`orah stop`** (or Stop in the dashboard) halts the arm and holds it. The stop stays latched until **you** resume (`orah resume`, or **Resume** or **Move home** in the dashboard). The agent cannot resume.
 - **`orah relax`** turns torque off and the arm goes limp. Support it first.
 - **Every move is checked** against the joint limits, the table clearance and your workspace before anything moves. Joint speed and tip speed are capped.
 - **Watchdog:** if a client dies mid move, the arm stops.
@@ -122,12 +122,12 @@ Read this before an agent moves a real arm.
 Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown keys are rejected.
 
 - **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `temperature`, `extra_body`). `default_agent` picks one.
-- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (a sector around the turning axis: `radius` in metres, `angle` in degrees, `z` in metres; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
+- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (`radius`: reach in metres from the base's turning axis at the table, `angle`: turn in degrees; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
 - **`compute`**: extra machines (Jetson, eGPU). Shown to the agent; dispatch is not built yet.
 - **`daemon`**: `host`, `port`, `heartbeat_timeout_s`.
 
-Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.json`, `events.jsonl`, frames and transcripts), `library/` (skills as Python, notes as Markdown, editable by hand), `calibration/`. Override with `ORAH_CONFIG` and `ORAH_DATA_DIR`.
+Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.json`, `events.jsonl`, frames and transcripts), `library/` (skills as Python, notes as Markdown, editable by hand), `library-archive/` (libraries set aside with `--library fresh`), `calibration/`. Override with `ORAH_CONFIG` and `ORAH_DATA_DIR`.
 </details>
 
 ## Roadmap
