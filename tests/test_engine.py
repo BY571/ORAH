@@ -763,3 +763,39 @@ def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
     assert "Traceback" not in res.output
     assert "the kernel fell over" in res.output
     assert "folder:" in res.output
+
+
+def test_token_limit_ends_the_run_as_not_solved(live_daemon, tmp_path):
+    from orah.sdk import Robot
+
+    url, app = live_daemon
+    runs_dir = app.state.runs.runs_dir
+    cfg = daemon_config()
+    robot = Robot(url, client="agent")
+    session = FakeSession([])
+    lib = Library(tmp_path / "lib")
+    script = [say("", ("robot_state", {})) for _ in range(5)]
+    for m in script:
+        m.usage = {"input": 400, "output": 100}
+    model = ScriptedModel(script)
+    cams = FakeCams()
+    events: list = []
+    eng = RunEngine(cfg, model, None, lambda rid: build_tools(
+        ToolContext(robot, cams, session, lib, cfg, rid)), session, robot, cams, lib,
+        Gate(Clock()), "human", events.append, runs_dir=runs_dir, max_tokens=1200)
+    res = eng.run(TASK)
+    meta = json.loads((runs_dir / res.run_id / "meta.json").read_text())
+    assert res.solved is False and meta["verdict"]["solved"] is False
+    assert "token limit reached (1,500 of 1,200)" in meta["verdict"]["note"]
+    assert meta["verdict"]["timing"]["max_tokens"] == 1200
+    assert len(model.calls) == 3  # the turn that crossed the limit was the last one
+    robot.close()
+
+
+def test_max_tokens_parses_k_and_m():
+    from orah.cli import parse_tokens
+
+    assert parse_tokens("10M") == 10_000_000 and parse_tokens("500k") == 500_000
+    assert parse_tokens("2000") == 2000 and parse_tokens(None) is None and parse_tokens("0") is None
+    with pytest.raises(Exception, match="500k"):
+        parse_tokens("ten")

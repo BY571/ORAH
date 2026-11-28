@@ -1,6 +1,7 @@
 """ORAH command line. Later tasks add commands to `app`."""
 
 import os
+import re
 import signal
 from pathlib import Path
 
@@ -25,6 +26,21 @@ def main(
 ) -> None:
     pass
 
+
+def parse_tokens(value: str | None) -> int | None:
+    """'10M', '500k', '2000000' or none/0 (no limit) -> tokens."""
+    if value is None or value.strip().lower() in ("", "0", "none", "off"):
+        return None
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgG]?)\s*", value)
+    if not m:
+        raise typer.BadParameter(f"{value!r}: use a number like 500k, 10M or 2000000")
+    n = float(m.group(1)) * {"": 1, "k": 1e3, "m": 1e6, "g": 1e9}[m.group(2).lower()]
+    return int(n) or None
+
+
+MaxTokensOpt = typer.Option(None, "--max-tokens",
+                            help="Token limit for the whole run (input + output), e.g. 10M; the "
+                                 "run ends as not solved when it is reached. Default: none.")
 
 ConfigOpt = typer.Option(None, "--config", help="Config file (default: ORAH_CONFIG or the user config dir).")
 
@@ -217,9 +233,15 @@ def task_cmd(
     explore_steps: int = typer.Option(
         80, "--explore-steps",
         help="Model turns per explore segment; at the limit the operator grants more or ends."),
+    max_tokens: str | None = MaxTokensOpt,
     config: Path | None = ConfigOpt,
 ) -> None:
     """Run one task in the terminal, without the dashboard (for development)."""
+    try:
+        budget = parse_tokens(max_tokens)
+    except typer.BadParameter as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
     from orah import paths
     from orah.agent.engine import RunEngine, RunRefused, TerminalGate, drop_env_for
     from orah.agent.tasks import resolve_task
@@ -271,7 +293,8 @@ def task_cmd(
 
         engine = RunEngine(cfg, model, critic, tools_factory, session, robot, cams, library,
                            TerminalGate(), judge, _print_event, max_steps,
-                           explore_steps=explore_steps, agent_name=agent)
+                           explore_steps=explore_steps, agent_name=agent,
+                           max_tokens=budget)
         typer.echo(f"task: {task_text}")
         result = engine.run(task_text)
     except KeyboardInterrupt:
@@ -305,9 +328,15 @@ def dashboard(
     explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
     host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
     port: int = typer.Option(8766, "--port", help="Bind port."),
+    max_tokens: str | None = MaxTokensOpt,
     config: Path | None = ConfigOpt,
 ) -> None:
     """Dashboard only (for development): `orah run` is the usual way in."""
+    try:
+        budget = parse_tokens(max_tokens)
+    except typer.BadParameter as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
     from orah import paths
     from orah.agent.engine import RunEngine, drop_env_for
     from orah.config import ConfigError, load_config
@@ -360,7 +389,8 @@ def dashboard(
 
             return _DashboardRun(cfg, model, critic, tools_factory, session, robot, cams,
                                  library, gate, judge, on_event, max_steps,
-                                 explore_steps=explore_steps, agent_name=agent)
+                                 explore_steps=explore_steps, agent_name=agent,
+                           max_tokens=budget)
         except BaseException:
             for obj in reversed(made):
                 try:
@@ -377,7 +407,8 @@ def dashboard(
         typer.echo(str(exc))
         raise typer.Exit(1) from None
     try:
-        web = create_dashboard(cfg, engine_factory, host=host, port=port, agent=agent)
+        web = create_dashboard(cfg, engine_factory, host=host, port=port, agent=agent,
+                               max_tokens=budget)
         typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
         _open_browser(f"http://{host}:{port}")
         serve_dashboard(web, host, port)
@@ -403,6 +434,7 @@ def run(
     library: str = typer.Option("ask", "--library",
                                 help="reuse the saved skills and notes, start fresh (the old "
                                      "library is archived, not deleted), or ask."),
+    max_tokens: str | None = MaxTokensOpt,
     config: Path | None = ConfigOpt,
 ) -> None:
     """Start ORAH: the daemon (arm and cameras), the dashboard, and open it in the browser.
@@ -414,4 +446,5 @@ def run(
         raise typer.Exit(2)
     choose_library(library, ask=lambda q: typer.prompt(q, default="y"), say=typer.echo)
     dashboard(agent=agent, critic_agent=critic_agent, max_steps=max_steps,
-              explore_steps=explore_steps, host=host, port=port, config=config)
+              explore_steps=explore_steps, host=host, port=port, max_tokens=max_tokens,
+              config=config)

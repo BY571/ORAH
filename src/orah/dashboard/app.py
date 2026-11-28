@@ -498,6 +498,7 @@ def create_dashboard(
     end_join_s: float = END_JOIN_S,
     agent: str | None = None,
     library_dir: Path | None = None,
+    max_tokens: int | None = None,
 ) -> FastAPI:
     """The dashboard app. `engine_factory(gate, on_event, judge)` builds a fresh engine for
     each run (with `run(task)`, `cancel()`, `run_id`, and optionally `close()` called once
@@ -673,9 +674,10 @@ def create_dashboard(
         name = agent or cfg.default_agent
         a = cfg.agents.get(name) if name else None
         if a is None:
-            return {"agent": name, "model": None, "where": None}
+            return {"agent": name, "model": None, "where": None, "max_tokens": max_tokens}
         where = a.endpoint if a.kind == "local" else a.provider
-        return {"agent": name, "model": a.model, "kind": a.kind, "where": where}
+        return {"agent": name, "model": a.model, "kind": a.kind, "where": where,
+                "max_tokens": max_tokens}
 
     @app.post("/api/relax")
     def relax() -> dict:

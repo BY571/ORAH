@@ -261,6 +261,7 @@ class RunEngine:
         *,
         explore_steps: int = 80,
         agent_name: str | None = None,
+        max_tokens: int | None = None,
         runs_dir: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
         post_event: Callable[[str, dict], None] | None = None,
@@ -288,6 +289,8 @@ class RunEngine:
         self._post = post_event
         self._own_post: _DaemonEvents | None = None
         self._cancel = threading.Event()
+        self.max_tokens = max_tokens  # whole run (explore + inference); None = no limit
+        self._budget_hit = False
         self._inbox: list[tuple[str, str]] = []  # (phase written in, text)
         self._inbox_lock = threading.Lock()
         self.run_id: str | None = None
@@ -450,7 +453,8 @@ class RunEngine:
         except BaseException as exc:
             self._cells = None
             self.timers.switch("ended")  # stop the clock; keep the partial inference time
-            end = ("ended by operator" if isinstance(exc, _Ended)
+            end = (exc.note if isinstance(exc, _Ended) and self._budget_hit
+                   else "ended by operator" if isinstance(exc, _Ended)
                    else f"interrupted ({type(exc).__name__})")
             attempt = Attempt(round(self.timers.inference[-1], 3),
                               {"solved": None, "attempt_end": end})
@@ -479,6 +483,8 @@ class RunEngine:
         loop.max_steps = steps
         while True:
             out = loop.step_until(stop_tools)
+            if self._budget_hit and not self._cancel.is_set():
+                raise _Ended(False, self._budget_note())  # out of budget counts as not solved
             if out.kind == "interrupted" or self._cancel.is_set():  # cancel stopped the arm
                 raise _Ended(False, ENDED_BY_OPERATOR)
             if out.kind == "max_steps" and phase == "explore":
@@ -551,7 +557,14 @@ class RunEngine:
             "tokens": {p: dict(v) for p, v in self.tokens.items()},
             # operator hints the agent read; any during inference means the attempt had help
             "operator_messages": dict(getattr(self, "operator_messages", {})),
+            "max_tokens": self.max_tokens,
         }
+
+    def _tokens_used(self) -> int:
+        return sum(v["input"] + v["output"] for v in self.tokens.values())
+
+    def _budget_note(self) -> str:
+        return f"token limit reached ({self._tokens_used():,} of {self.max_tokens:,})"
 
     def _final_verdict(self, solved: bool | None, note: str) -> dict:
         return {"solved": solved, "note": note, "judge": self.judge_mode,
@@ -600,7 +613,8 @@ class RunEngine:
     def _loop(self, tools: list[Tool], transcript: str, system: str) -> AgentLoop:
         return AgentLoop(self.model, tools, self.folder / transcript, self.max_steps,
                          self.max_images, self._loop_event, system=system,
-                         should_stop=self._cancel.is_set, halt_check=self._halt_check,
+                         should_stop=lambda: self._cancel.is_set() or self._budget_hit,
+                         halt_check=self._halt_check,
                          inbox=self._take_inbox)
 
     def _wrap(self, tool: Tool) -> Tool:
@@ -650,6 +664,10 @@ class RunEngine:
             for k in ("input", "output"):
                 bucket[k] += int(data.get(k, 0) or 0)
             self._emit("tokens", {p: dict(v) for p, v in self.tokens.items()})
+            if self.max_tokens and not self._budget_hit and self._tokens_used() >= self.max_tokens:
+                self._budget_hit = True  # the loop stops before its next model turn
+                self._emit("error", {"message": f"token limit reached: {self._tokens_used():,} of "
+                                                f"{self.max_tokens:,}; the run ends"})
             return
         self._emit(kind, data)
 

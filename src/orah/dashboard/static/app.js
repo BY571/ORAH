@@ -224,11 +224,13 @@ function tagFor(name) {
   return "tool";
 }
 
+let maxTokens = null;  // the run's token limit, from /api/info
+
 function renderTech() {
   const t = run.tokens || {};
   let i = 0, o = 0;
   for (const p of ["explore", "inference"]) { i += (t[p] || {}).input || 0; o += (t[p] || {}).output || 0; }
-  $("x-tokens").textContent = fmtTokens(i + o);
+  $("x-tokens").textContent = fmtTokens(i + o) + (maxTokens ? ` / ${fmtTokens(maxTokens)}` : "");
   $("x-context").textContent = `${fmtTokens(i)} in · ${fmtTokens(o)} out` +
     (run.lastIn === null ? "" : ` · last turn ${fmtTokens(run.lastIn)}`);
   const names = Object.entries(run.tools).sort((a, b) => b[1] - a[1]);
@@ -899,4 +901,6 @@ fetch("/api/info").then((r) => r.json()).then((i) => {
     ? `${i.model} · ${i.kind === "local" ? "local" : "api"} · agent ${i.agent}`
     : `agent ${i.agent || "?"} not configured`;
   if (i.where) $("x-model").title = i.where;
+  maxTokens = i.max_tokens || null;
+  renderTech();
 }).catch(() => { $("x-model").textContent = "unknown"; });
