@@ -193,5 +193,7 @@ def _parse(resp: Any) -> Message:
         except (ValueError, TypeError):
             args = {"_invalid_arguments": raw}
         calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args))
-    # reasoning_content (vLLM, llama.cpp) is not the reply and is never replayed
-    return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls)
+    # reasoning_content (vLLM, llama.cpp, TensorFold) is not the reply: metadata, never replayed
+    reasoning = getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None)
+    return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls,
+                   reasoning=reasoning if isinstance(reasoning, str) and reasoning else None)

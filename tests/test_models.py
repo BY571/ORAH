@@ -345,9 +345,20 @@ def test_reasoning_content_is_not_the_reply_and_is_not_replayed():
         {"role": "assistant", "content": "answer", "reasoning_content": "secret thoughts"}))
     model = make_model(_local_cfg(), route.client)
     out = model.complete([Message(role="user", text="x")], [])
-    assert out.text == "answer"
+    assert out.text == "answer" and out.reasoning == "secret thoughts"
     model.complete([Message(role="user", text="x"), out, Message(role="user", text="y")], [])
     assert "secret thoughts" not in route.requests[1].content.decode()
+
+
+def test_anthropic_never_sends_reasoning():
+    route = Mock(ANTHROPIC_URL, {"id": "m", "type": "message", "role": "assistant", "model": "m",
+                                 "content": [{"type": "text", "text": "ok"}],
+                                 "stop_reason": "end_turn", "usage": {"input_tokens": 1,
+                                                                      "output_tokens": 1}})
+    past = Message(role="assistant", text="hi", reasoning="secret thoughts")
+    make_model(_anthropic_cfg(), route.client).complete(
+        [Message(role="user", text="x"), past, Message(role="user", text="y")], [])
+    assert "secret thoughts" not in route.requests[0].content.decode()
 
 
 @pytest.mark.parametrize("content", [

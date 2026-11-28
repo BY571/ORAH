@@ -7,7 +7,8 @@ Every message is appended to a JSONL transcript (images stored as frame files ne
 Only the newest `max_images_in_context` images are sent to the model; older ones become a
 text note with their path, and each tool result's text is cut to its head and tail
 (MAX_RESULT_CHARS, with a marker naming the transcript), so long runs do not overflow the
-context. The transcript keeps everything in full.
+context. The transcript keeps everything in full, including the model's reasoning, which is
+never sent back to the model.
 """
 
 from __future__ import annotations
@@ -143,7 +144,8 @@ class AgentLoop:
             msg = self.model.complete(self._context(), self.tools)
             steps += 1
             self.step += 1
-            msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls))
+            msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls),
+                          reasoning=getattr(msg, "reasoning", None))
             self._add(msg)
             if msg.text:
                 self._emit("assistant_text", {"text": _short(msg.text, "text")})
@@ -234,6 +236,8 @@ class AgentLoop:
         out: list[Message] = []
         for m in reversed(self.messages):
             m = self._cap(m)
+            if m.reasoning:  # the transcript keeps it; the model never gets it back
+                m = dataclasses.replace(m, reasoning=None)
             if not m.images:
                 out.append(m)
                 continue
@@ -259,6 +263,8 @@ class AgentLoop:
             "tool_call_id": m.tool_call_id,
             "images": [{"label": i.label, "path": getattr(i, "path", "")} for i in m.images],
         }
+        if m.reasoning:
+            row["reasoning"] = m.reasoning
         with self.transcript_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, default=str) + "\n")
 

@@ -35,6 +35,7 @@ class Message:
     images: list[ImagePart] = field(default_factory=list)
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
+    reasoning: str | None = None  # the model's thinking: kept in the transcript, never sent back
 
 
 class ToolSpec(Protocol):

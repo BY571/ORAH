@@ -248,3 +248,19 @@ def test_long_tool_result_is_capped_in_context_but_kept_in_transcript(tmp_path):
     assert "transcript.jsonl" in sent and "omitted" in sent
     rows = [json.loads(line) for line in (tmp_path / "transcript.jsonl").read_text().splitlines()]
     assert [r["text"] for r in rows if r["role"] == "tool"] == [big]
+
+
+def test_reasoning_goes_to_the_transcript_but_not_back_to_the_model(tmp_path):
+    calls = []
+    first = say("look", ("observe", {}))
+    first.reasoning = "private thoughts"
+    model = ScriptedModel([first, say("", ("finish", {"summary": "s"}))])
+    path = tmp_path / "t.jsonl"
+    loop = AgentLoop(model, [make_tool("observe", calls)], path)
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows[1]["reasoning"] == "private thoughts"
+    assert "reasoning" not in rows[0]  # only turns that have reasoning carry the field
+    sent = model.calls[1][0]
+    assert all(not m.reasoning for m in sent)
