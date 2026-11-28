@@ -2,7 +2,7 @@
 
 Status: being verified.
 
-Hardware: one DGX Spark (GB10, 128 GB unified memory) with nothing else large on the GPU. Server: [Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold). It serves tool calls and image input, with a 262k token window.
+Hardware: one DGX Spark (GB10, 128 GB unified memory) with nothing else large on the GPU. Server: [Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold). It serves tool calls and image input, with a 262k token window. This is the model we use and recommend: MiaAI-Lab's [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark) now points to this faster TensorFold recipe.
 
 ## Before you start
 

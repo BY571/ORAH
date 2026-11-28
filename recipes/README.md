@@ -2,6 +2,8 @@
 
 ORAH talks to any server that speaks the OpenAI chat completions API. It never starts, stops or manages that server: you bring one up on your own hardware, point an agent at it, and check it.
 
+For local inference we use and recommend Qwen3.8 Flash Next from MiaAI-Lab: [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark). Its recipe for one DGX Spark is [dgx-spark-qwen3.8-flash-next.md](dgx-spark-qwen3.8-flash-next.md).
+
 ## What the server must do
 
 1. Serve `POST /v1/chat/completions` and `GET /v1/models` (the OpenAI API).

@@ -105,7 +105,7 @@ Claude Code has a shell, so stop it from clearing your stops. Add this to `.clau
 <details>
 <summary>Local models</summary>
 
-Any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). `orah model check NAME` then tests listing, chat, a tool call and an image. Recipes per hardware are in [recipes/README.md](recipes/README.md).
+Any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). `orah model check NAME` then tests listing, chat, a tool call and an image. Recipes per hardware are in [recipes/README.md](recipes/README.md). For local inference we use and recommend Qwen3.8 Flash Next from MiaAI-Lab: [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark).
 </details>
 
 ## Safety
