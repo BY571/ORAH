@@ -1,9 +1,12 @@
+import contextlib
+import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from orah import setup_wizard
+from orah import setup_wizard, so101
 from orah.backends.fake import FakeCamera
 from orah.config import load_config
 
@@ -43,6 +46,10 @@ def env(tmp_path, monkeypatch):
     }
 
 
+def _camera_shots(env):
+    return [p.name for p in env["opened"] if p.name != "setup-workspace.png"]
+
+
 def _run(env, answers, **over):
     kw = {k: v for k, v in env.items() if k != "opened"}
     kw["ask"] = scripted(answers)
@@ -57,10 +64,11 @@ def test_wizard_writes_loadable_config(env):
     assert cfg.robot.backend == "lerobot"
     assert cfg.cameras["wrist"].device == "/dev/v4l/by-id/cam-a"
     assert cfg.cameras["overview"].device == "/dev/v4l/by-id/cam-b"
-    assert cfg.robot.workspace.x == (0.10, 0.40)
+    ws = cfg.robot.workspace
+    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), (0.0, 0.30))
     assert cfg.default_agent == "claude"
     # the numbered contact sheet first, then a frame per chosen camera for its rotation
-    assert [p.name for p in env["opened"]] == ["setup-cameras.png", "setup-wrist.png", "setup-overview.png"]
+    assert _camera_shots(env) == ["setup-cameras.png", "setup-wrist.png", "setup-overview.png"]
     assert all(p.is_file() and p.stat().st_size > 0 for p in env["opened"])
 
 
@@ -76,7 +84,7 @@ def test_wizard_rotation_is_reshown_and_saved(env):
 
     path = _run(env, {}, ask=ask)
     assert load_config(path).cameras["wrist"].rotation == 90
-    assert [p.name for p in env["opened"]] == ["setup-cameras.png", "setup-wrist.png", "setup-wrist.png"]
+    assert _camera_shots(env) == ["setup-cameras.png", "setup-wrist.png", "setup-wrist.png"]
 
 
 def test_wizard_imports_calibration_file(env, tmp_path):
@@ -555,3 +563,197 @@ def test_back_from_the_local_model_returns_to_the_choice(env):
     assert cfg.default_agent == "claude" and cfg.agents["claude"].kind == "api"
     assert _defaults(log, "(a) Anthropic API or (l) local") == ["a", "l"]
     assert checked == []
+
+
+# --- workspace sector -----------------------------------------------------------------
+
+Q_RADIUS, Q_ANGLE, Q_Z = (so101.WORKSPACE_QUESTIONS[k][0] for k in ("radius", "angle", "z"))
+TEACH = "t = teach it"
+NEAR = {"shoulder_pan": 0.0, "shoulder_lift": -90.0, "elbow_flex": 90.0, "wrist_flex": 0.0,
+        "wrist_roll": 0.0, "gripper": 0.0}                       # r 21.2 cm, 0 deg, z 14.2 cm
+FAR_RIGHT = {**NEAR, "shoulder_pan": 30.0, "shoulder_lift": 0.0, "elbow_flex": 0.0}  # 35.3, -30, 22.7
+LOW_LEFT = {**NEAR, "shoulder_pan": -40.0, "shoulder_lift": 0.0}                     # 5.6, 40, -6.5
+
+
+def _reader(poses, log):
+    @contextlib.contextmanager
+    def joint_reader(port, calibration_file):
+        log.append(("open", port, calibration_file))
+        it = iter(poses)
+        try:
+            yield lambda: dict(next(it))
+        finally:
+            log.append(("close",))
+
+    return joint_reader
+
+
+def _with_calibration(tmp_path):
+    src = tmp_path / "arm7.json"
+    src.write_text('{"shoulder_pan": {}}')
+    return src, {"Calibration:": str(src), "Robot id": "arm7"}
+
+
+def test_workspace_is_asked_in_cm_and_degrees_and_stored_in_metres(env):
+    log: list[str] = []
+    path = _run(env, {}, ask=scripted({**BASE, Q_RADIUS: "10,30", Q_ANGLE: "45", Q_Z: "2,25"}, log))
+    ws = load_config(path).robot.workspace
+    assert ws.radius == pytest.approx((0.10, 0.30))
+    assert ws.angle == (-45.0, 45.0)  # one number turns that far both ways
+    assert ws.z == pytest.approx((0.02, 0.25))
+    assert not any(TEACH in p for p in log)  # no calibration: nothing to teach with
+
+
+def test_workspace_defaults_are_the_so101_sector_in_cm(env):
+    log: list = []
+    _run(env, {}, ask=queued({k: [v] for k, v in BASE.items()}, log))
+    assert _defaults(log, Q_RADIUS) == ["12,35"]
+    assert _defaults(log, Q_ANGLE) == ["-60,60"]
+    assert _defaults(log, Q_Z) == ["0,30"]
+
+
+def test_workspace_explains_the_frame_before_the_questions(env):
+    events: list[str] = []
+    base = scripted(BASE)
+
+    def ask(prompt, default=None):
+        events.append("ask:" + prompt)
+        return base(prompt, default)
+
+    _run(env, {}, ask=ask, say=lambda s: events.append("say:" + s))
+    intro = events.index("say:" + so101.WORKSPACE_INTRO)
+    assert intro < next(i for i, e in enumerate(events) if e == "ask:" + Q_RADIUS)
+    assert "turning axis" in so101.WORKSPACE_INTRO and "centimetres" in so101.WORKSPACE_INTRO
+
+
+def test_workspace_bad_answers_are_asked_again(env):
+    log: list = []
+    said: list[str] = []
+    path = _run(env, {}, say=said.append, ask=queued({**{k: [v] for k, v in BASE.items()},
+                                                     Q_RADIUS: ["30,10", "abc", "10,30"],
+                                                     Q_ANGLE: ["-200,0", ""]}, log))
+    assert load_config(path).robot.workspace.radius == pytest.approx((0.10, 0.30))
+    assert sum(Q_RADIUS in p for p, _ in log) == 3
+    assert sum(Q_ANGLE in p for p, _ in log) == 2
+    assert any("-180" in s for s in said)
+
+
+def test_workspace_picture_is_reshown_after_every_answer(env):
+    digests: list[str] = []
+
+    def open_file(p):
+        env["opened"].append(p)
+        if p.name == "setup-workspace.png":
+            digests.append(hashlib.sha256(p.read_bytes()).hexdigest())
+
+    _run(env, {**BASE, Q_RADIUS: "10,30", Q_ANGLE: "-30,50", Q_Z: "5,20"}, open_file=open_file)
+    assert len(digests) == 4  # before the questions, then after each of the three answers
+    assert len(set(digests)) == 4  # each answer changed the picture
+
+
+def _accent_pixels(img):
+    return int(np.all(img == np.array(setup_wizard.ACCENT, np.uint8), axis=-1).sum())
+
+
+def test_workspace_diagram_shades_the_sector_in_the_accent_and_shows_no_red():
+    small = setup_wizard.workspace_diagram({"radius": (0.15, 0.20), "angle": (-10.0, 10.0),
+                                            "z": (0.0, 0.10)})
+    big = setup_wizard.workspace_diagram(dict(so101.DEFAULT_WORKSPACE))
+    assert small.shape == big.shape and small.shape[1] > small.shape[0]  # landscape RGB
+    assert small.dtype == np.uint8 and small.shape[2] == 3
+    assert _accent_pixels(big) > 2 * _accent_pixels(small) > 0
+    r, g, b = (big[..., i].astype(int) for i in range(3))
+    assert not np.any((r > g + 60) & (r > b + 60))  # editorial palette: no red signal
+
+
+def test_teach_proposes_the_sector_from_the_points_shown(env, tmp_path):
+    src, calib = _with_calibration(tmp_path)
+    log: list = []
+    rlog: list = []
+    said: list[str] = []
+    path = _run(env, {}, say=said.append, joint_reader=_reader([NEAR, FAR_RIGHT, LOW_LEFT], rlog),
+                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
+                            TEACH: ["t"], "Point": ["", "", "", "d"], "Use this workspace": ["y"]},
+                           log))
+    ws = load_config(path).robot.workspace
+    assert ws.radius == pytest.approx((0.05, 0.36))  # rounded outwards to whole cm
+    assert ws.angle == (-30.0, 40.0)
+    assert ws.z == pytest.approx((0.0, 0.23))  # the low point is under the table: clamped to 0
+    assert rlog == [("open", "/dev/ttyACM0", src), ("close",)]
+    assert not any(Q_RADIUS in p for p, _ in log)  # accepted: no typing
+    assert any("torque" in s.lower() for s in said)
+
+
+def test_teach_needs_two_points(env, tmp_path):
+    _, calib = _with_calibration(tmp_path)
+    said: list[str] = []
+    log: list = []
+    path = _run(env, {}, say=said.append, joint_reader=_reader([NEAR, FAR_RIGHT], []),
+                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
+                            TEACH: ["t"], "Point": ["", "d", "", "d"],
+                            "Use this workspace": ["y"]}, log))
+    assert sum("Point" in p for p, _ in log) == 4
+    assert any("at least two points" in s for s in said)
+    assert load_config(path).robot.workspace.angle == (-30.0, 0.0)
+
+
+def test_teach_then_edit_starts_from_the_taught_numbers_even_after_going_back(env, tmp_path):
+    _, calib = _with_calibration(tmp_path)
+    log: list = []
+    path = _run(env, {}, joint_reader=_reader([NEAR, FAR_RIGHT], []),
+                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
+                            TEACH: ["", "t"], Q_RADIUS: ["10,30", ""], Q_ANGLE: ["", ""],
+                            Q_Z: ["", "1,20"], "(a) Anthropic API or (l) local": ["b", "a"],
+                            "Point": ["", "", "d"], "Use this workspace": ["n"]}, log))
+    ws = load_config(path).robot.workspace
+    assert _defaults(log, Q_RADIUS) == ["12,35", "21,36"]  # the taught numbers, not "10,30"
+    assert ws.radius == pytest.approx((0.21, 0.36))
+    assert ws.angle == (-30.0, 0.0)
+    assert ws.z == pytest.approx((0.01, 0.20))
+
+
+def test_teach_read_failure_is_reported_and_typing_still_works(env, tmp_path):
+    _, calib = _with_calibration(tmp_path)
+
+    @contextlib.contextmanager
+    def broken(port, calibration_file):
+        raise ConnectionError("no motors answer")
+        yield  # pragma: no cover
+
+    said: list[str] = []
+    path = _run(env, {}, say=said.append, joint_reader=broken,
+                ask=queued({**{k: [v] for k, v in BASE.items()}, **{k: [v] for k, v in calib.items()},
+                            TEACH: ["t", ""], Q_RADIUS: ["10,30"]}, []))
+    assert any("no motors answer" in s for s in said)
+    assert load_config(path).robot.workspace.radius == pytest.approx((0.10, 0.30))
+
+
+def test_b_during_teach_goes_back_and_releases_the_arm(env, tmp_path):
+    _, calib = _with_calibration(tmp_path)
+    rlog: list = []
+    log: list = []
+    _run(env, {}, joint_reader=_reader([NEAR], rlog),
+         ask=queued({**{k: [v] for k, v in BASE.items()}, "Calibration:": [calib["Calibration:"]] * 2,
+                     "Robot id": ["arm7"] * 2, TEACH: ["t", ""], "Point": ["b"]}, log))
+    assert rlog[-1] == ("close",)
+    assert sum("Calibration:" in p for p, _ in log) == 2  # b returned to the calibration step
+
+
+def test_summary_shows_the_workspace_in_cm_and_degrees(env):
+    said: list[str] = []
+    _run(env, BASE, say=said.append)
+    summary = next(s for s in said if s.startswith("Your answers:"))
+    assert "12 to 35 cm from the turning axis, turn -60 to 60 deg, 0 to 30 cm above the table" in summary
+
+
+def test_the_default_sector_is_reachable():
+    from orah.kinematics import Kinematics, Pose, urdf_joint_limits
+
+    kin, limits = Kinematics(), urdf_joint_limits()
+    (r0, r1), (a0, a1), (z0, z1) = (so101.DEFAULT_WORKSPACE[k] for k in ("radius", "angle", "z"))
+    seed = {**NEAR, "wrist_flex": 20.0}
+    for r in (r0, r1):
+        for a in (a0, 0.0, a1):
+            for z in (z0 + 0.02, z1):  # 2 cm above the table: the tip keeps a margin
+                xyz = (so101.PAN_AXIS_X_M + r * np.cos(np.radians(a)), r * np.sin(np.radians(a)), z)
+                kin.ik(Pose(xyz), seed, limits)  # raises if out of reach

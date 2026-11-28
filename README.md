@@ -18,7 +18,7 @@ git clone https://github.com/BY571/ORAH.git orah && cd orah
 uv sync && source .venv/bin/activate   # needed in every new terminal
 export ANTHROPIC_API_KEY=...
 
-orah setup       # arm port, cameras, calibration, workspace box
+orah setup       # arm port, cameras, calibration, workspace
 orah doctor      # repeat until every line says ok
 orahd            # terminal 1: owns the arm and cameras, keep it running
 orah dashboard   # terminal 2: open http://127.0.0.1:8766
@@ -35,6 +35,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
   - *overview:* the robot and the whole table area it works on are well visible, and the image looks upright to you.
 - **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
 - **Go back:** type `b` at any prompt to return to the previous step. Nothing is written until you say yes to the summary at the end.
+- **Workspace:** where the gripper tip may go, a slice of a ring around the base's turning axis: how near and how far in cm from that axis (12 to 35), how far the base may turn in degrees (0 straight ahead, positive = the robot's left, -60 to 60), and the height in cm above the table (0 to 30). Setup draws it from above and from the side and redraws it after each answer. With a calibration chosen, type `t` to teach it by hand instead: the arm goes limp, you move the tip to the edges of the area you want pressing Enter at each, and setup proposes the numbers.
 - **Config** is written to `~/.config/orah/config.yaml`. Setup refuses to run while `orahd` is running.
 - **Doctor fixes:**
   - *port not found*: check the cable, `ls /dev/ttyACM*`, and join the `dialout` group;
@@ -114,7 +115,7 @@ Read this before an agent moves a real arm.
 
 - **`orah stop`** (or Stop in the dashboard) halts the arm and holds it. The stop stays latched until **you** run `orah resume`. The agent cannot resume.
 - **`orah relax`** turns torque off and the arm goes limp. Support it first.
-- **Every move is checked** against the joint limits, the table clearance and your workspace box before anything moves. Joint speed and tip speed are capped.
+- **Every move is checked** against the joint limits, the table clearance and your workspace before anything moves. Joint speed and tip speed are capped.
 - **Watchdog:** if a client dies mid move, the arm stops.
 - When `orahd` exits, the arm keeps holding its pose. Run `orah relax` first if you want it limp.
 - **The code session is not a sandbox.** Agent code runs as your user, with secrets removed from its environment. Stay near the arm and only run models you trust.
@@ -133,7 +134,7 @@ Read this before an agent moves a real arm.
 Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown keys are rejected.
 
 - **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `temperature`, `extra_body`). `default_agent` picks one.
-- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (x, y, z ranges in meters), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
+- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (a sector around the turning axis: `radius` in metres, `angle` in degrees, `z` in metres; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
 - **`compute`**: extra machines (Jetson, eGPU). Shown to the agent; dispatch is not built yet.
 - **`daemon`**: `host`, `port`, `heartbeat_timeout_s`.
