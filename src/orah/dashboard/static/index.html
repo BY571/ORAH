@@ -28,10 +28,12 @@
     <div class="timer" id="timer-explore">
       <div class="label">explore</div>
       <div class="clock" id="t-explore">00:00.0</div>
+      <div class="label tokens" id="k-explore">0 tokens</div>
     </div>
     <div class="timer" id="timer-inference">
       <div class="label">inference <span id="t-attempt"></span></div>
       <div class="clock" id="t-inference">00:00.0</div>
+      <div class="label tokens" id="k-inference">0 tokens</div>
     </div>
   </div>
 </section>
@@ -80,7 +82,7 @@
         <table id="history">
           <thead>
             <tr><th>#</th><th>date</th><th>explore</th><th>first ask</th><th>tries</th>
-              <th>inference</th><th>result</th></tr>
+              <th>inference</th><th>tokens</th><th>result</th></tr>
           </thead>
           <tbody></tbody>
         </table>

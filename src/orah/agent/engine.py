@@ -330,6 +330,9 @@ class RunEngine:
         self.timers = _Timers(self.clock)
         self.attempts: list[Attempt] = []
         self.first_request_s: float | None = None
+        # tokens per phase: explore (incl. its segments) and inference (all attempts)
+        self.tokens = {"explore": {"input": 0, "output": 0},
+                       "inference": {"input": 0, "output": 0}}
         self._cells: list[str] | None = None  # run_python code of the current inference attempt
         self._ended = False
         self.run_id = self.robot.start_run(task, agent=self.agent_name)
@@ -525,6 +528,7 @@ class RunEngine:
                                 else round(self.first_request_s, 3)),
             "attempts": [{"inference_s": a.inference_s, "solved": a.verdict.get("solved")}
                          for a in self.attempts],
+            "tokens": {p: dict(v) for p, v in self.tokens.items()},
         }
 
     def _final_verdict(self, solved: bool | None, note: str) -> dict:
@@ -618,6 +622,12 @@ class RunEngine:
                              "running": self.timers.running})
 
     def _loop_event(self, kind: str, data: dict) -> None:
+        if kind == "usage":
+            bucket = self.tokens["inference" if self.phase == "inference" else "explore"]
+            for k in ("input", "output"):
+                bucket[k] += int(data.get(k, 0) or 0)
+            self._emit("tokens", {p: dict(v) for p, v in self.tokens.items()})
+            return
         self._emit(kind, data)
 
     def _emit(self, kind: str, data: dict) -> None:

@@ -174,8 +174,16 @@ class OpenAICompatModel:
             # TensorFold #76: a control token in the reasoning ends the turn with no answer;
             # one retry without thinking
             retry = dict(kwargs, extra_body=_merge(self.cfg.extra_body, _NO_THINKING))
+            first = out.usage
             out = _parse(self._create(retry))
+            out.usage = _add_usage(first, out.usage)
         return out
+
+
+def _add_usage(a: dict[str, int] | None, b: dict[str, int] | None) -> dict[str, int] | None:
+    if a is None or b is None:
+        return a or b
+    return {k: a.get(k, 0) + b.get(k, 0) for k in ("input", "output")}
 
 
 _NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
@@ -208,5 +216,9 @@ def _parse(resp: Any) -> Message:
         calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args))
     # reasoning_content (vLLM, llama.cpp, TensorFold) is not the reply: metadata, never replayed
     reasoning = getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None)
+    u = getattr(resp, "usage", None)
+    usage = ({"input": int(u.prompt_tokens or 0), "output": int(u.completion_tokens or 0)}
+             if u is not None and getattr(u, "prompt_tokens", None) is not None else None)
     return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls,
-                   reasoning=reasoning if isinstance(reasoning, str) and reasoning else None)
+                   reasoning=reasoning if isinstance(reasoning, str) and reasoning else None,
+                   usage=usage)

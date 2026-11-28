@@ -36,6 +36,7 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     reasoning: str | None = None  # the model's thinking: kept in the transcript, never sent back
+    usage: dict[str, int] | None = None  # {"input": n, "output": n} tokens of this model call
 
 
 class ToolSpec(Protocol):

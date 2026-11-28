@@ -364,7 +364,9 @@ def test_history_reads_timing_from_run_folders(tmp_path):
     _write_run(runs, "r2", base, "2026-11-27T12:00:00",
                {"explore_s": 30.5, "first_request_s": 20.0,
                 "attempts": [{"inference_s": 9.0, "solved": False},
-                             {"inference_s": 7.5, "solved": True}]}, solved=True)
+                             {"inference_s": 7.5, "solved": True}],
+                "tokens": {"explore": {"input": 1000, "output": 200},
+                           "inference": {"input": 500, "output": 50}}}, solved=True)
     _write_run(runs, "r1", base, "2026-11-26T09:00:00",
                {"explore_s": 80.0, "first_request_s": None, "attempts": []}, solved=False)
     _write_run(runs, "r3", "wave hello", "2026-11-27T13:00:00",
@@ -381,8 +383,9 @@ def test_history_reads_timing_from_run_folders(tmp_path):
                   "explore_s": 30.5, "first_request_s": 20.0,
                   "attempts": [{"inference_s": 9.0, "solved": False},
                                {"inference_s": 7.5, "solved": True}],
-                  "solved": True}
+                  "tokens": 1750, "solved": True}
     assert rows[0]["solved"] is False and rows[0]["attempts"] == []
+    assert rows[0]["tokens"] is None  # recorded before token tracking
     every = client.get("/api/history").json()
     assert {r["run_id"] for r in every["runs"]} == {"r1", "r2", "r3"}
     assert every["tasks"] == [base, "wave hello"]

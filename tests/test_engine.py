@@ -502,10 +502,11 @@ def test_timing_written_to_meta(live_daemon, tmp_path):
     robot = Robot(url, client="agent")
     session = FakeSession([])
     lib = Library(tmp_path / "lib")
-    model = ScriptedModel(
-        [say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"})),
-         say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"}))],
-        on_call=lambda: setattr(clock, "t", clock.t + 1.5))
+    script = [say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"})),
+              say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"}))]
+    for m in script:
+        m.usage = {"input": 10, "output": 1}
+    model = ScriptedModel(script, on_call=lambda: setattr(clock, "t", clock.t + 1.5))
     gate = Gate(clock, accept=[("accept", None), ("accept", None)], verdicts=[FAILED, SOLVED])
     cams = FakeCams()
     eng = RunEngine(cfg, model, None, lambda rid: build_tools(
@@ -519,6 +520,9 @@ def test_timing_written_to_meta(live_daemon, tmp_path):
     assert timing["attempts"] == [{"inference_s": pytest.approx(1.5), "solved": False},
                                   {"inference_s": pytest.approx(1.5), "solved": True}]
     assert meta["verdict"]["solved"] is True
+    # explore: 2 model calls before each request; inference: 1 call per attempt
+    assert timing["tokens"] == {"explore": {"input": 20, "output": 2},
+                                "inference": {"input": 20, "output": 2}}
     # engine events reach the run's event log, readable as client.engine.<kind>
     kinds = [json.loads(line)["kind"]
              for line in (runs_dir / res.run_id / "events.jsonl").read_text().splitlines()]

@@ -534,3 +534,16 @@ def test_5xx_retry_does_not_wait(monkeypatch):
     monkeypatch.setattr(oc.time, "sleep", slept.append)
     make_model(_local_cfg(), Flaky([500]).client).complete([Message(role="user", text="x")], [])
     assert slept == []
+
+
+def test_token_usage_is_read_from_both_providers():
+    reply = _openai_reply({"role": "assistant", "content": "hi"})
+    reply["usage"] = {"prompt_tokens": 120, "completion_tokens": 7, "total_tokens": 127}
+    out = make_model(_openai_cfg(), Mock(OPENAI_URL, reply).client).complete(_history(), [])
+    assert out.usage == {"input": 120, "output": 7}
+    route = Mock(ANTHROPIC_URL, {
+        "id": "m", "type": "message", "role": "assistant", "model": "m-test",
+        "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
+        "stop_sequence": None, "usage": {"input_tokens": 300, "output_tokens": 40}})
+    out = make_model(_anthropic_cfg(), route.client).complete(_history(), [])
+    assert out.usage == {"input": 300, "output": 40}

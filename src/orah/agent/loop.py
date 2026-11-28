@@ -154,6 +154,8 @@ class AgentLoop:
                 return LoopOutcome("halted", args={"reason": reason}, steps=steps)
             steps += 1
             self.step += 1
+            if getattr(msg, "usage", None):
+                self._emit("usage", dict(msg.usage))
             msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls),
                           reasoning=getattr(msg, "reasoning", None))
             self._add(msg)

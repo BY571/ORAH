@@ -80,6 +80,7 @@ button, select, textarea, input { font: inherit; color: inherit; }
   font-size: clamp(26px, 3.4vw, 40px); font-variant-numeric: tabular-nums; line-height: 1.1;
 }
 .timer.idle .clock { color: var(--muted); }
+.timer .tokens { margin-top: 4px; font-variant-numeric: tabular-nums; }
 
 /* operator row */
 .operator {

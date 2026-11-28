@@ -107,4 +107,7 @@ class AnthropicModel:
                 texts.append(block.text)
             elif block.type == "tool_use":
                 calls.append(ToolCall(id=block.id, name=block.name, args=dict(block.input)))
-        return Message(role="assistant", text="".join(texts), tool_calls=calls)
+        u = getattr(resp, "usage", None)
+        usage = ({"input": int(u.input_tokens or 0), "output": int(u.output_tokens or 0)}
+                 if u is not None and getattr(u, "input_tokens", None) is not None else None)
+        return Message(role="assistant", text="".join(texts), tool_calls=calls, usage=usage)

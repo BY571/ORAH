@@ -430,10 +430,19 @@ def read_history(runs_dir: Path, task: str | None = None) -> list[dict]:
             "explore_s": _num(timing.get("explore_s")),
             "first_request_s": _num(timing.get("first_request_s")),
             "attempts": attempts,
+            "tokens": _tokens_total(timing.get("tokens")),
             "solved": verdict.get("solved"),
         })
     rows.sort(key=lambda r: (str(r["start"] or ""), str(r["run_id"])))
     return rows
+
+
+def _tokens_total(raw) -> int | None:
+    """Input plus output tokens over all phases; None for runs recorded before tokens were."""
+    if not isinstance(raw, dict):
+        return None
+    return sum(int(v.get(k, 0) or 0) for v in raw.values() if isinstance(v, dict)
+               for k in ("input", "output"))
 
 
 def _frame_path(runs_dir: Path, run: str, file: str) -> Path | None:

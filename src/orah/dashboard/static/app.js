@@ -26,6 +26,7 @@ function freshRun() {
     task: null, judge: null, runId: null, phase: "idle", ending: false, closed: false,
     step: 0, openCalls: [], attempt: 0, pauseReason: null,
     timer: { explore_s: 0, inference_s: 0, running: null, t: 0 },
+    tokens: null,
   };
 }
 
@@ -220,6 +221,19 @@ function renderTimers() {
   $("timer-explore").classList.toggle("idle", tm.running !== "explore");
   $("timer-inference").classList.toggle("idle", tm.running !== "inference");
   $("t-attempt").textContent = run.attempt ? `· attempt ${run.attempt}` : "";
+  renderTokens();
+}
+
+function fmtTokens(n) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+}
+
+function renderTokens() {
+  const t = run.tokens || {};
+  for (const p of ["explore", "inference"]) {
+    const v = t[p] || { input: 0, output: 0 };
+    $(`k-${p}`).textContent = `${fmtTokens(v.input + v.output)} tokens · ${fmtTokens(v.input)} in · ${fmtTokens(v.output)} out`;
+  }
 }
 
 function hideAction() {
@@ -341,6 +355,10 @@ function handle(ev) {
       }
       break;
     }
+    case "tokens":
+      run.tokens = d;
+      renderTokens();
+      break;
     case "timer":
       run.timer = { explore_s: d.explore_s || 0, inference_s: d.inference_s || 0,
                     running: d.running, t: ev.t };
@@ -509,7 +527,7 @@ function renderHistory(rows) {
   if (!rows.length) {
     const tr = el("tr");
     const td = el("td", "muted", "No runs for this task yet.");
-    td.colSpan = 7;
+    td.colSpan = 8;
     tr.appendChild(td);
     tb.appendChild(tr);
   }
@@ -521,10 +539,10 @@ function renderHistory(rows) {
       date && !isNaN(date) ? date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
         " " + date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "-",
       secs(r.explore_s), secs(r.first_request_s), String((r.attempts || []).length),
-      secs(inferenceOf(r)), solvedWord(r.solved),
+      secs(inferenceOf(r)), r.tokens == null ? "-" : fmtTokens(r.tokens), solvedWord(r.solved),
     ];
     cells.forEach((c, j) => {
-      const td = el("td", j === 6 && r.solved === true ? "res-solved" : "", c);
+      const td = el("td", j === 7 && r.solved === true ? "res-solved" : "", c);
       tr.appendChild(td);
     });
     tb.appendChild(tr);
