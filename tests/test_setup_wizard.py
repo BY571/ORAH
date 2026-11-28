@@ -31,7 +31,9 @@ def env(tmp_path, monkeypatch):
     return {
         "config_path": tmp_path / "config.yaml",
         "serial_ports": lambda: [("/dev/ttyACM0", "SO101"), ("/dev/ttyACM1", "other")],
-        "cameras": lambda: ["/dev/v4l/by-id/cam-a", "/dev/v4l/by-id/cam-b"],
+        "cameras": lambda: [("/dev/v4l/by-id/cam-a", "Wrist Cam (USB port 1-1)"),
+                            ("/dev/v4l/by-id/cam-b", "Table Cam (USB port 1-2)")],
+        "calibrations": list,
         "camera_factory": lambda n, c: FakeCamera(n),
         "open_file": opened.append,
         "cache_dir": tmp_path / "cache",
@@ -49,7 +51,7 @@ def _run(env, answers, **over):
 
 
 def test_wizard_writes_loadable_config(env):
-    path = _run(env, {"follower arm": "2", "wrist camera": "1", "overview camera": "2"})
+    path = _run(env, {"arm's USB port": "2", "wrist camera": "1", "overview camera": "2"})
     cfg = load_config(path)
     assert cfg.robot.port == "/dev/ttyACM1"
     assert cfg.robot.backend == "lerobot"
@@ -57,15 +59,15 @@ def test_wizard_writes_loadable_config(env):
     assert cfg.cameras["overview"].device == "/dev/v4l/by-id/cam-b"
     assert cfg.robot.workspace.x == (0.10, 0.40)
     assert cfg.default_agent == "claude"
-    # a frame per camera was saved under the cache dir and opened in the viewer
-    assert sorted(p.name for p in env["opened"]) == ["setup-overview.png", "setup-wrist.png"]
+    # the numbered contact sheet first, then a frame per chosen camera for its rotation
+    assert [p.name for p in env["opened"]] == ["setup-cameras.png", "setup-wrist.png", "setup-overview.png"]
     assert all(p.is_file() and p.stat().st_size > 0 for p in env["opened"])
 
 
 def test_wizard_rotation_is_reshown_and_saved(env):
     log: list[str] = []
     answers = iter(["n", "90", "y"])  # not upright -> rotate 90 -> accept
-    base = scripted({"follower arm": "1", "wrist camera": "1", "overview camera": ""}, log)
+    base = scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": ""}, log)
 
     def ask(prompt, default=None):
         if "upright" in prompt or "Rotation" in prompt:
@@ -74,14 +76,14 @@ def test_wizard_rotation_is_reshown_and_saved(env):
 
     path = _run(env, {}, ask=ask)
     assert load_config(path).cameras["wrist"].rotation == 90
-    assert len(env["opened"]) == 2  # shown again after the rotation changed
+    assert [p.name for p in env["opened"]] == ["setup-cameras.png", "setup-wrist.png", "setup-wrist.png"]
 
 
 def test_wizard_imports_calibration_file(env, tmp_path):
     src = tmp_path / "mine.json"
     src.write_text(json.dumps({"shoulder_pan": {}}))
-    path = _run(env, {"Calibration:": "i", "Path of the lerobot": str(src), "Robot id": "bob",
-                      "follower arm": "1", "wrist camera": "", "overview camera": ""})
+    path = _run(env, {"Calibration:": str(src), "Robot id": "bob",
+                      "arm's USB port": "1", "wrist camera": "", "overview camera": ""})
     cfg = load_config(path)
     target = cfg.robot.calibration_dir / "bob.json"
     assert cfg.robot.robot_id == "bob"
@@ -92,7 +94,7 @@ def test_wizard_calibrate_prints_instructions_before_calling_lerobot(env):
     events: list[str] = []
     _run(
         env,
-        {"Calibration:": "c", "follower arm": "1", "wrist camera": "", "overview camera": ""},
+        {"Calibration:": "c", "arm's USB port": "1", "wrist camera": "", "overview camera": ""},
         say=lambda s: events.append("say:" + s.splitlines()[0]),
         calibrate=lambda port, rid, cdir: events.append(f"calibrate:{port}:{rid}"),
     )
@@ -106,8 +108,8 @@ def test_wizard_broken_camera_is_skipped_not_fatal(env):
         def open(self):
             raise OSError("busy")
 
-    path = _run(env, {"follower arm": "1", "wrist camera": "1", "overview camera": "2"},
-                camera_factory=lambda n, c: Dead(n) if n == "wrist" else FakeCamera(n))
+    path = _run(env, {"arm's USB port": "1", "wrist camera": "1", "overview camera": "2"},
+                camera_factory=lambda n, c: Dead(n) if c.device.endswith("cam-a") else FakeCamera(n))
     assert list(load_config(path).cameras) == ["overview"]
 
 
@@ -120,7 +122,7 @@ def test_wizard_asks_overwrite_first_and_touches_nothing_when_declined(env, tmp_
     calib = tmp_path / "data" / "calibration" / "my_so101.json"
     calib.parent.mkdir(parents=True)
     calib.write_text("old calibration")
-    env.update(serial_ports=_boom, cameras=_boom, camera_factory=_boom)
+    env.update(serial_ports=_boom, cameras=_boom, camera_factory=_boom, calibrations=_boom)
     with pytest.raises(SystemExit):
         _run(env, {"Overwrite": "n", "Calibration:": "c"}, calibrate=_boom)
     assert env["config_path"].read_text() == "keep me"
@@ -130,8 +132,8 @@ def test_wizard_asks_overwrite_first_and_touches_nothing_when_declined(env, tmp_
 def test_wizard_existing_calibration_kept_unless_confirmed(env, tmp_path):
     src = tmp_path / "new.json"
     src.write_text("new")
-    answers = {"Calibration:": "i", "Path of the lerobot": str(src),
-               "follower arm": "1", "wrist camera": "", "overview camera": ""}
+    answers = {"Calibration:": str(src), "Robot id": "my_so101",
+               "arm's USB port": "1", "wrist camera": "", "overview camera": ""}
     calib = tmp_path / "data" / "calibration" / "my_so101.json"
     calib.parent.mkdir(parents=True)
     calib.write_text("old")
@@ -146,7 +148,7 @@ def test_wizard_existing_calibration_not_recalibrated_without_consent(env, tmp_p
     calib = tmp_path / "data" / "calibration" / "my_so101.json"
     calib.parent.mkdir(parents=True)
     calib.write_text("old")
-    _run(env, {"Calibration:": "c", "follower arm": "1", "wrist camera": "", "overview camera": ""},
+    _run(env, {"Calibration:": "c", "arm's USB port": "1", "wrist camera": "", "overview camera": ""},
          calibrate=_boom)
 
 
@@ -160,7 +162,7 @@ def test_wizard_config_is_validated_on_a_temp_file_and_swapped_atomically(env, m
         return real(path)
 
     monkeypatch.setattr(setup_wizard, "load_config", spy)
-    path = _run(env, {"Overwrite": "y", "follower arm": "1", "wrist camera": "", "overview camera": ""})
+    path = _run(env, {"Overwrite": "y", "arm's USB port": "1", "wrist camera": "", "overview camera": ""})
     assert seen and seen[0] != path and seen[0].parent == path.parent
     assert not seen[0].exists() and real(path).robot.port == "/dev/ttyACM0"
 
@@ -175,9 +177,9 @@ def test_wizard_config_failing_load_leaves_old_file_byte_identical(env, monkeypa
 
     monkeypatch.setattr(setup_wizard, "load_config", fail)
     with pytest.raises(SystemExit):
-        _run(env, {"Overwrite": "y", "follower arm": "1", "wrist camera": "", "overview camera": ""})
+        _run(env, {"Overwrite": "y", "arm's USB port": "1", "wrist camera": "", "overview camera": ""})
     assert env["config_path"].read_bytes() == b"old\xff bytes"
-    assert [p.name for p in env["config_path"].parent.iterdir()] == ["config.yaml"]
+    assert sorted(p.name for p in env["config_path"].parent.iterdir()) == ["cache", "config.yaml"]
 
 
 def test_wizard_stops_when_orahd_is_running_before_touching_the_port(env):
@@ -189,7 +191,7 @@ def test_wizard_stops_when_orahd_is_running_before_touching_the_port(env):
 
 def test_wizard_bad_rotation_reasks(env):
     answers = iter(["n", "45", "90", "y"])
-    base = scripted({"follower arm": "1", "wrist camera": "1", "overview camera": ""})
+    base = scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": ""})
 
     def ask(prompt, default=None):
         if "upright" in prompt or "Rotation" in prompt:
@@ -198,3 +200,192 @@ def test_wizard_bad_rotation_reasks(env):
 
     path = _run(env, {}, ask=ask)
     assert load_config(path).cameras["wrist"].rotation == 90
+
+
+# --- camera discovery -------------------------------------------------------------------
+
+def _fake_v4l(tmp_path):
+    """by-id links to /dev/videoN plus the sysfs name and USB device link for each node."""
+    dev, by_id, sysfs = tmp_path / "dev", tmp_path / "by-id", tmp_path / "sys"
+    dev.mkdir(), by_id.mkdir()
+    nodes = {0: ("Arducam USB Camera", "1-2:1.0"), 1: ("Arducam USB Camera", "1-2:1.0"),
+             2: ("HD Webcam C270", "3-1.4:1.0")}
+    for n, (name, usb) in nodes.items():
+        (dev / f"video{n}").touch()
+        d = sysfs / f"video{n}"
+        d.mkdir(parents=True)
+        (d / "name").write_text(name + "\n")
+        usbdir = tmp_path / "devices" / "usb1" / usb
+        usbdir.mkdir(parents=True, exist_ok=True)
+        (d / "device").symlink_to(usbdir)
+    (by_id / "usb-Arducam_USB_Camera_SN1-video-index0").symlink_to(dev / "video0")
+    (by_id / "usb-Arducam_USB_Camera_SN1-video-index1").symlink_to(dev / "video1")  # metadata
+    (by_id / "usb-046d_C270_ABC-video-index0").symlink_to(dev / "video2")
+    return by_id, sysfs
+
+
+def test_list_cameras_keeps_capture_nodes_with_readable_labels(tmp_path):
+    by_id, sysfs = _fake_v4l(tmp_path)
+    assert setup_wizard.list_cameras(by_id, sysfs) == [
+        (str(by_id / "usb-046d_C270_ABC-video-index0"), "HD Webcam C270 (USB port 3-1.4)"),
+        (str(by_id / "usb-Arducam_USB_Camera_SN1-video-index0"), "Arducam USB Camera (USB port 1-2)"),
+    ]
+
+
+def test_list_cameras_without_sysfs_falls_back_to_the_link_name(tmp_path):
+    by_id, _ = _fake_v4l(tmp_path)
+    cams = setup_wizard.list_cameras(by_id, tmp_path / "nowhere")
+    assert [label for _, label in cams] == ["usb-046d_C270_ABC-video-index0",
+                                             "usb-Arducam_USB_Camera_SN1-video-index0"]
+
+
+# --- contact sheet ----------------------------------------------------------------------
+
+def test_contact_sheet_numbers_every_tile_and_greys_failures():
+    import numpy as np
+
+    black = np.zeros((480, 640, 3), np.uint8)
+    sheet = setup_wizard.contact_sheet([("Cam A", black, None), ("Cam B", None, "busy")])
+    assert sheet.shape == (480, 1280, 3)
+    left, right = sheet[:, :640], sheet[:, 640:]
+    assert left[:150, :150].max() > 200  # big white number burned into the black frame
+    assert left[-40:].max() > 200  # label at the bottom
+    assert abs(int(np.median(right)) - 128) < 10  # failed camera: grey tile
+    assert right[150:330].max() > 200  # with its "no image" text
+
+
+def test_contact_sheet_wraps_to_rows_of_three():
+    import numpy as np
+
+    frames = [(f"c{i}", np.zeros((240, 320, 3), np.uint8), None) for i in range(4)]
+    assert setup_wizard.contact_sheet(frames).shape == (960, 1920, 3)
+
+
+def test_wizard_retake_regrabs_the_sheet(env):
+    grabs: list[str] = []
+
+    def factory(n, c):
+        grabs.append(c.device)
+        return FakeCamera(n)
+
+    picks = iter(["r", "1"])
+    base = scripted({"arm's USB port": "1", "overview camera": ""})
+
+    def ask(prompt, default=None):
+        return next(picks) if "wrist camera" in prompt else base(prompt, default)
+
+    path = _run(env, {}, ask=ask, camera_factory=factory)
+    assert grabs[:4] == ["/dev/v4l/by-id/cam-a", "/dev/v4l/by-id/cam-b"] * 2
+    assert [p.name for p in env["opened"]][:2] == ["setup-cameras.png", "setup-cameras.png"]
+    assert load_config(path).cameras["wrist"].device == "/dev/v4l/by-id/cam-a"
+
+
+def test_wizard_rotation_frame_is_labelled(env):
+    import cv2
+    import numpy as np
+
+    _run(env, {"arm's USB port": "1", "wrist camera": "1", "overview camera": ""})
+    shown = cv2.imread(str(env["cache_dir"] / "setup-wrist.png"))
+    raw = cv2.cvtColor(_raw_frame(), cv2.COLOR_RGB2BGR)
+    assert shown.shape == raw.shape and not np.array_equal(shown, raw)
+
+
+def _raw_frame():
+    cam = FakeCamera("wrist")
+    cam.open()
+    return cam.grab()
+
+
+# --- arm port ---------------------------------------------------------------------------
+
+def _port_sequence(*lists):
+    calls = list(lists)
+
+    def ports():
+        return calls.pop(0) if len(calls) > 1 else calls[0]
+
+    return ports
+
+
+def test_wizard_detects_the_arm_port_by_unplugging(env):
+    log: list[str] = []
+    env["serial_ports"] = _port_sequence(
+        [("/dev/ttyACM0", "a"), ("/dev/ttyACM1", "b")],  # start
+        [("/dev/ttyACM1", "b")],  # unplugged
+        [("/dev/ttyACM1", "b"), ("/dev/ttyACM2", "a")],  # plugged back, new name
+    )
+    picks = iter(["d", "1"])  # a failed detect falls back to "1", the wrong port
+    base = scripted({"wrist camera": "", "overview camera": ""}, log)
+
+    def ask(prompt, default=None):
+        return next(picks) if "arm's USB port" in prompt else base(prompt, default)
+
+    path = _run(env, {}, ask=ask)
+    assert load_config(path).robot.port == "/dev/ttyACM2"
+    assert any("Unplug" in p for p in log) and any("Plug it back" in p for p in log)
+
+
+def test_wizard_port_detect_without_change_asks_again(env):
+    said: list[str] = []
+    ports = [("/dev/ttyACM0", "a"), ("/dev/ttyACM1", "b")]
+    env["serial_ports"] = lambda: ports
+    picks = iter(["d", "2"])
+    base = scripted({"wrist camera": "", "overview camera": ""})
+
+    def ask(prompt, default=None):
+        return next(picks) if "arm's USB port" in prompt else base(prompt, default)
+
+    path = _run(env, {}, ask=ask, say=said.append)
+    assert load_config(path).robot.port == "/dev/ttyACM1"
+    assert any("no new port" in s for s in said)
+
+
+# --- calibration ------------------------------------------------------------------------
+
+def test_wizard_lists_found_lerobot_calibrations_and_imports_by_number(env, tmp_path):
+    found = tmp_path / "lerobot" / "arm_left.json"
+    found.parent.mkdir()
+    found.write_text('{"shoulder_pan": {}}')
+    log: list[str] = []
+    said: list[str] = []
+    path = _run(env, {}, calibrations=lambda: [found], say=said.append,
+                ask=scripted({"arm's USB port": "1", "wrist camera": "", "overview camera": "",
+                              "Calibration:": "1"}, log))
+    cfg = load_config(path)
+    assert cfg.robot.robot_id == "arm_left"
+    assert (cfg.robot.calibration_dir / "arm_left.json").read_text() == found.read_text()
+    assert not any("Robot id" in p for p in log)  # the file name is the robot id
+    assert any("arm_left" in s and "20" in s for s in said)  # listed by name with its date
+
+
+def test_lerobot_calibration_files_respect_hf_env(tmp_path, monkeypatch):
+    import sys
+
+    d = tmp_path / "calib" / "robots" / "so_follower"
+    d.mkdir(parents=True)
+    (d / "a.json").write_text("{}")
+    (d / "notes.txt").write_text("")
+    monkeypatch.setitem(sys.modules, "lerobot.utils.constants", None)  # lerobot missing
+    monkeypatch.setenv("HF_LEROBOT_CALIBRATION", str(tmp_path / "calib"))
+    assert setup_wizard.lerobot_calibration_files() == [d / "a.json"]
+    monkeypatch.delenv("HF_LEROBOT_CALIBRATION")
+    monkeypatch.setenv("HF_LEROBOT_HOME", str(tmp_path / "home"))
+    assert setup_wizard.lerobot_calibration_root() == tmp_path / "home" / "calibration"
+    monkeypatch.delenv("HF_LEROBOT_HOME")
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    assert setup_wizard.lerobot_calibration_root() == tmp_path / "hf" / "lerobot" / "calibration"
+
+
+def test_wizard_port_detect_refuses_to_guess_between_two_new_ports(env):
+    said: list[str] = []
+    env["serial_ports"] = _port_sequence([("/dev/ttyACM0", "a")], [],
+                                         [("/dev/ttyACM1", "a"), ("/dev/ttyUSB0", "b")])
+    picks = iter(["d", "2"])
+    base = scripted({"wrist camera": "", "overview camera": ""})
+
+    def ask(prompt, default=None):
+        return next(picks) if "arm's USB port" in prompt else base(prompt, default)
+
+    path = _run(env, {}, ask=ask, say=said.append)
+    assert load_config(path).robot.port == "/dev/ttyUSB0"
+    assert any("several new ports" in s for s in said)

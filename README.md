@@ -4,14 +4,21 @@
 
 ## Quick start
 
-You need an SO-101 follower arm, two USB webcams (wrist and overview), Linux, Python 3.12+, [uv](https://docs.astral.sh/uv/) and an `ANTHROPIC_API_KEY`.
+You need an SO-101 follower arm, two USB webcams (wrist and overview), Linux, Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+**Before you start**
+
+- The arm is plugged in by USB and its power supply is on.
+- Both cameras are plugged in: the wrist camera sits on the gripper, the overview camera sees the table.
+- A lerobot calibration file, if you already calibrated the arm with lerobot. It lives in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`. Setup finds it there; if you have none, setup walks you through calibrating by hand.
+- An Anthropic API key: [console.anthropic.com](https://console.anthropic.com), Settings, API keys.
 
 ```bash
 git clone https://github.com/BY571/ORAH.git orah && cd orah
 uv sync && source .venv/bin/activate   # needed in every new terminal
 export ANTHROPIC_API_KEY=...
 
-orah setup       # arm port, cameras (checks rotation), calibration, workspace box
+orah setup       # arm port, cameras, calibration, workspace box
 orah doctor      # repeat until every line says ok
 orahd            # terminal 1: owns the arm and cameras, keep it running
 orah dashboard   # terminal 2: open http://127.0.0.1:8766
@@ -22,8 +29,9 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 <details>
 <summary>Setup details and doctor fixes</summary>
 
-- **Calibration:** `orah setup` can import an existing lerobot file (default `~/.cache/huggingface/lerobot/calibration/robots/so_follower/<robot_id>.json`) or calibrate by hand with torque off. Support the arm.
-- **Cameras:** setup shows a frame from each one and asks whether it is upright; pick a rotation until it is.
+- **Arm port:** setup lists the USB ports. Not sure which is the arm? Type `d`: unplug the arm when asked, plug it back in, and setup picks the port that appeared.
+- **Cameras:** setup shows one picture with every camera, each with a big number and its name, so you pick the wrist and overview camera by what you see (type `r` to retake it, for example after moving the gripper). Then it shows each chosen camera and asks whether it is upright; pick a rotation until it is.
+- **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
 - **Config** is written to `~/.config/orah/config.yaml`. Setup refuses to run while `orahd` is running.
 - **Doctor fixes:**
   - *port not found*: check the cable, `ls /dev/ttyACM*`, and join the `dialout` group;

@@ -1,10 +1,12 @@
 """`orah setup`: pick the arm and cameras, confirm what they see, calibrate, write config.yaml."""
 
 import contextlib
-import glob
+import datetime
 import os
+import re
 import shutil
 import subprocess
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 
@@ -49,8 +51,51 @@ def list_serial_ports() -> list[tuple[str, str]]:
     return [(p.device, p.description) for p in sorted(list_ports.comports(), key=lambda p: p.device)]
 
 
-def list_cameras() -> list[str]:
-    return sorted(glob.glob("/dev/v4l/by-id/*"))
+_METADATA_NODE = re.compile(r"-video-index[1-9]\d*$")
+
+
+def list_cameras(by_id: Path = Path("/dev/v4l/by-id"),
+                 sysfs: Path = Path("/sys/class/video4linux")) -> list[tuple[str, str]]:
+    """(by-id path, readable label) for each capture node, e.g. "Arducam USB Camera (USB port 1-2)".
+
+    A UVC camera exposes a capture node (video-index0) and a metadata node (index1); only the
+    capture node gives images. The label comes from sysfs, so the user sees a product name and
+    the USB port it is plugged into, not a device path.
+    """
+    out = []
+    for link in sorted(Path(by_id).glob("*")):
+        if _METADATA_NODE.search(link.name):
+            continue
+        node = Path(os.path.realpath(link)).name  # videoN
+        label = link.name
+        with contextlib.suppress(OSError):
+            name = (Path(sysfs) / node / "name").read_text().strip()
+            usb = Path(os.path.realpath(Path(sysfs) / node / "device")).name.split(":")[0]
+            label = f"{name} (USB port {usb})" if usb else name
+        out.append((str(link), label))
+    return out
+
+
+def lerobot_calibration_root() -> Path:
+    """lerobot's calibration directory: its own constant when installed, else the same rule."""
+    try:
+        from lerobot.utils.constants import HF_LEROBOT_CALIBRATION
+
+        return Path(HF_LEROBOT_CALIBRATION)
+    except ImportError:
+        pass
+    if os.getenv("HF_LEROBOT_CALIBRATION"):
+        return Path(os.environ["HF_LEROBOT_CALIBRATION"]).expanduser()
+    if os.getenv("HF_LEROBOT_HOME"):
+        return Path(os.environ["HF_LEROBOT_HOME"]).expanduser() / "calibration"
+    hf_home = os.getenv("HF_HOME") or Path(os.getenv("XDG_CACHE_HOME", "~/.cache")) / "huggingface"
+    return Path(hf_home).expanduser() / "lerobot" / "calibration"
+
+
+def lerobot_calibration_files() -> list[Path]:
+    """SO-101 follower calibrations lerobot saved (so101_follower is the older robot name)."""
+    root = lerobot_calibration_root() / "robots"
+    return sorted(p for d in ("so_follower", "so101_follower") for p in (root / d).glob("*.json"))
 
 
 def xdg_open(path: Path) -> None:
@@ -86,14 +131,52 @@ def lerobot_calibrate(port: str, robot_id: str, calibration_dir: Path) -> None:
         robot.bus.disconnect()
 
 
-def _pick(ask: Ask, say: Callable[[str], None], what: str, options: list[str], default: str | None = None) -> str:
-    """Numbered choice; a typed path is accepted as is. Returns '' for blank without default."""
-    for i, opt in enumerate(options, 1):
-        say(f"  {i}) {opt}")
-    answer = ask(f"{what} (number or path)", default)
-    if answer.isdigit() and 1 <= int(answer) <= len(options):
-        return options[int(answer) - 1].split("  ")[0]
-    return answer
+TILE = (640, 480)  # contact sheet tile, width x height
+SHEET_COLUMNS = 3
+
+
+def _text(img, text: str, org: tuple[int, int], scale: float, thickness: int) -> None:
+    """White text with a black outline, readable on any image."""
+    import cv2
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(img, text, org, font, scale, (0, 0, 0), thickness + 4, cv2.LINE_AA)
+    cv2.putText(img, text, org, font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+
+
+def _label_band(img, label: str) -> None:
+    """Burn the camera label into a dark band along the bottom of an RGB image (in place)."""
+    h = img.shape[0]
+    img[h - 40:] = (img[h - 40:] * 0.3).astype(img.dtype)
+    _text(img, label[:60], (12, h - 12), 0.8, 2)
+
+
+def _tile(number: int, label: str, frame, reason: str | None):
+    import cv2
+    import numpy as np
+
+    w, h = TILE
+    if frame is None:
+        tile = np.full((h, w, 3), 128, np.uint8)
+        for i, line in enumerate(textwrap.wrap(f"no image: {reason}", 36)[:4]):
+            _text(tile, line, (30, 190 + 40 * i), 0.9, 2)
+    else:
+        tile = cv2.resize(np.ascontiguousarray(frame), (w, h), interpolation=cv2.INTER_AREA)
+    _text(tile, str(number), (20, 120), 4.0, 8)
+    _label_band(tile, label)
+    return tile
+
+
+def contact_sheet(shots: list[tuple[str, object, str | None]]):
+    """One RGB image of every camera: (label, frame or None, failure reason) per tile,
+    numbered 1, 2, 3... in order, SHEET_COLUMNS per row."""
+    import numpy as np
+
+    tiles = [_tile(i, label, frame, reason) for i, (label, frame, reason) in enumerate(shots, 1)]
+    cols = min(len(tiles), SHEET_COLUMNS)
+    tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % cols)
+    rows = [np.hstack(tiles[r:r + cols]) for r in range(0, len(tiles), cols)]
+    return np.vstack(rows)
 
 
 def _save_png(frame, path: Path) -> None:
@@ -104,29 +187,88 @@ def _save_png(frame, path: Path) -> None:
         raise OSError(f"could not write {path}")
 
 
+def _show(path: Path, frame, say, open_file) -> None:
+    _save_png(frame, path)
+    try:
+        open_file(path)
+    except Exception as exc:  # noqa: BLE001 diagnostics report any failure
+        say(f"Could not open the viewer ({exc}); open {path} yourself.")
+
+
+def _grab_one(name: str, cfg: CameraCfg, camera_factory):
+    cam = camera_factory(name, cfg)
+    try:
+        cam.open()
+        return cam.grab()
+    finally:
+        with contextlib.suppress(Exception):
+            cam.close()
+
+
+def _camera_sheet(cams, say, camera_factory, open_file, cache_dir) -> None:
+    say("Taking one picture from every camera (a few seconds each)...")
+    shots = []
+    for i, (device, label) in enumerate(cams, 1):
+        try:
+            shots.append((label, _grab_one(f"camera{i}", CameraCfg(backend="opencv", device=device),
+                                           camera_factory), None))
+        except Exception as exc:  # noqa: BLE001 the tile shows why
+            shots.append((label, None, str(exc)))
+    path = cache_dir / "setup-cameras.png"
+    say(f"Opening {path}: every camera with a number. Pick each camera by what it shows.")
+    _show(path, contact_sheet(shots), say, open_file)
+
+
+def _pick_cameras(cams, ask, say, camera_factory, open_file, cache_dir) -> dict[str, str]:
+    """{role: device} chosen by number from the contact sheet; 'r' retakes it."""
+    if not cams:
+        say("No cameras found under /dev/v4l/by-id. Plug them in, or type a device path.")
+    roles = (("wrist", "Which number is the wrist camera (on the gripper)?"),
+             ("overview", "Which number is the overview camera (sees the table)?"))
+    while True:
+        if cams:
+            _camera_sheet(cams, say, camera_factory, open_file, cache_dir)
+        chosen: dict[str, str] = {}
+        retake = False
+        for role, question in roles:
+            while True:
+                hint = " r = retake the pictures," if cams else ""
+                answer = ask(f"{question}{hint} blank = skip", "")
+                if answer.lower() == "r" and cams:
+                    retake = True
+                    break
+                if answer.isdigit():
+                    if 1 <= int(answer) <= len(cams):
+                        chosen[role] = cams[int(answer) - 1][0]
+                        break
+                    say(f"{answer} is not a number on the picture.")
+                    continue
+                if answer:
+                    chosen[role] = answer
+                break
+            if retake:
+                break
+        if not retake:
+            return chosen
+
+
 def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir) -> CameraCfg | None:
     """Show frames until the user accepts the rotation. None when the camera cannot be grabbed."""
     rotation = 0
     while True:
         cfg = CameraCfg(backend="opencv", device=device, rotation=rotation)
-        cam = camera_factory(name, cfg)
         try:
-            cam.open()
-            frame = cam.grab()
+            frame = _grab_one(name, cfg, camera_factory)
         except Exception as exc:  # noqa: BLE001 diagnostics report any failure
-            say(f"Camera {name} ({device}) failed: {exc}")
+            say(f"Camera {name} ({device}) failed, skipping it: {exc}")
             return None
-        finally:
-            with contextlib.suppress(Exception):
-                cam.close()
+        frame = frame.copy()
+        _label_band(frame, f"{name} camera, rotation {rotation}")
         path = cache_dir / f"setup-{name}.png"
-        _save_png(frame, path)
-        say(f"Saved a frame from {name} to {path} and opening it.")
-        try:
-            open_file(path)
-        except Exception as exc:  # noqa: BLE001 diagnostics report any failure
-            say(f"Could not open the viewer ({exc}); open {path} yourself.")
-        if ask(f"Is the {name} image upright? (y/n)", "y").lower().startswith("y"):
+        say(f"Opening {path}: the {name} camera as ORAH will see it.")
+        _show(path, frame, say, open_file)
+        if ask(f"Is the {name} image upright, so the agent sees it the right way up? (y/n)",
+               "y").lower().startswith("y"):
             return cfg
         while True:
             answer = ask(f"Rotation for {name}, one of {list(ROTATIONS)}", str(rotation))
@@ -137,6 +279,46 @@ def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir
             except ValueError:
                 pass
             say(f"{answer!r} is not one of {list(ROTATIONS)}")
+
+
+def _detect_port(ask, say, serial_ports) -> str | None:
+    """The port that appears when the arm is plugged back in (like lerobot-find-port)."""
+    ask("Unplug the arm's USB cable and press Enter", "")
+    unplugged = {d for d, _ in serial_ports()}
+    ask("Plug it back in, wait a second, and press Enter", "")
+    appeared = sorted({d for d, _ in serial_ports()} - unplugged)
+    if len(appeared) == 1:
+        say(f"Found the arm on {appeared[0]}.")
+        return appeared[0]
+    say("Detect failed: no new port appeared." if not appeared
+        else f"Detect failed: several new ports appeared ({', '.join(appeared)}).")
+    return None
+
+
+def _pick_port(ask, say, serial_ports) -> str:
+    while True:
+        ports = serial_ports()
+        if ports:
+            say("USB serial ports (the arm usually shows as ttyACM):")
+            for i, (dev, desc) in enumerate(ports, 1):
+                say(f"  {i}) {dev}  {desc}")
+        else:
+            say("No USB serial ports found: is the arm plugged in and powered?")
+        answer = ask("Which number is the arm's USB port? d = detect it by unplugging, or type a path",
+                     "1" if ports else None)
+        if answer.lower() == "d":
+            port = _detect_port(ask, say, serial_ports)
+            if port:
+                return port
+            say("Check the cable, then try d again or pick a number.")
+            continue
+        if answer.isdigit() and 1 <= int(answer) <= len(ports):
+            return ports[int(answer) - 1][0]
+        if answer and not answer.isdigit():
+            return answer
+        if not answer:
+            raise SystemExit("no arm port given")
+        say(f"{answer} is not in the list.")
 
 
 def _range(ask: Ask, axis: str, default: tuple[float, float]) -> tuple[float, float]:
@@ -157,12 +339,13 @@ def run(
     ask: Ask | None = None,
     say: Callable[[str], None] = print,
     serial_ports: Callable[[], list[tuple[str, str]]] = list_serial_ports,
-    cameras: Callable[[], list[str]] = list_cameras,
+    cameras: Callable[[], list[tuple[str, str]]] = list_cameras,
     camera_factory: Callable = make_camera,
     open_file: Callable[[Path], None] = xdg_open,
     cache_dir: Path | None = None,
     calibrate: Callable[[str, str, Path], None] = lerobot_calibrate,
     daemon_running: Callable[[], bool] = orahd_running,
+    calibrations: Callable[[], list[Path]] = lerobot_calibration_files,
 ) -> Path:
     """Run the wizard and return the written config path.
 
@@ -179,42 +362,51 @@ def run(
         raise SystemExit("orahd is running and owns the arm and cameras: stop it (`orah stop`, "
                          "then end the orahd process) before running setup")
     say("ORAH setup. Nothing moves the arm except the calibration you do by hand.")
-    ports = serial_ports()
-    say("Serial ports:" if ports else "No serial ports found; type the path of the follower arm.")
-    port = _pick(ask, say, "Which is the follower arm", [f"{d}  {desc}" for d, desc in ports],
-                 ports[0][0] if ports else None)
-    if not port:
-        raise SystemExit("no follower port given")
-    robot_id = ask("Robot id (names the calibration file)", "my_so101")
+    port = _pick_port(ask, say, serial_ports)
     calibration_dir = paths.data_dir() / "calibration"
 
-    devices = cameras()
-    say("Cameras:" if devices else "No cameras under /dev/v4l/by-id; type device paths.")
     cam_cfgs: dict[str, CameraCfg] = {}
-    for name in ("wrist", "overview"):
-        device = _pick(ask, say, f"Which is the {name} camera (blank to skip)", devices, "")
-        if not device:
-            continue
+    for name, device in _pick_cameras(cameras(), ask, say, camera_factory, open_file, cache_dir).items():
         cfg = _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir)
         if cfg is not None:
             cam_cfgs[name] = cfg
     if not cam_cfgs:
         say("Warning: no working camera configured; add one to the config before `orah run`.")
 
+    found = calibrations()
+    if found:
+        say("lerobot calibration files found on this computer:")
+        for i, f in enumerate(found, 1):
+            day = datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()
+            say(f"  {i}) {f.stem}  (saved {day}, {f})")
+    else:
+        say(f"No lerobot calibration files found under {lerobot_calibration_root()}.")
+    choice = ask("Calibration: tells ORAH where each joint's range is. "
+                 + ("Number of a file above, " if found else "")
+                 + "(c)alibrate now by hand, (s)kip, or a path to a lerobot .json", "s")
+    src: Path | None = None
+    if choice.isdigit() and 1 <= int(choice) <= len(found):
+        src = found[int(choice) - 1]
+        robot_id = src.stem
+        say(f"Robot id is {robot_id}, from the file name.")
+    elif choice.lower() in ("c", "s", ""):
+        robot_id = ask("Robot id: a name for this arm, it names the calibration file", "my_so101")
+    else:
+        src = Path(choice).expanduser()
+        if not src.is_file():
+            raise SystemExit(f"calibration file not found: {src}")
+        robot_id = ask("Robot id: a name for this arm, it names the calibration file", src.stem)
+
     target = calibration_dir / f"{robot_id}.json"
-    choice = ask("Calibration: (i)mport a lerobot file, (c)alibrate now, (s)kip", "s").lower()
-    if choice[:1] in ("i", "c") and target.exists() and ask(
+    if (src is not None or choice.lower() == "c") and target.exists() and ask(
         f"Replace the existing calibration {target}? (y/n)", "n"
     ).lower() != "y":
         say(f"Keeping the existing calibration {target}")
-    elif choice.startswith("i"):
-        src = Path(ask("Path of the lerobot calibration .json", None)).expanduser()
-        if not src.is_file():
-            raise SystemExit(f"calibration file not found: {src}")
+    elif src is not None:
         calibration_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
         say(f"Copied calibration to {target}")
-    elif choice.startswith("c"):
+    elif choice.lower() == "c":
         say(CALIBRATION_INSTRUCTIONS)
         ask("Press Enter when you are holding the arm and ready", "")
         calibrate(port, robot_id, calibration_dir)
@@ -222,7 +414,7 @@ def run(
     say("Workspace box: the volume the gripper tip may enter, in the robot base frame "
         "(x forward, y left, z up).")
     workspace = {a: _range(ask, a, DEFAULT_WORKSPACE[a]) for a in "xyz"}
-    model = ask("Anthropic model id for the default agent", "claude-sonnet-4-5")
+    model = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
 
     raw = {
         "agents": {"claude": {"kind": "api", "provider": "anthropic", "model": model,
