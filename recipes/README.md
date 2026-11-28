@@ -43,7 +43,7 @@ It lists the server's models, sends a short chat, round trips a tool call (`add(
 
 | Hardware | Model | Server | Status |
 | --- | --- | --- | --- |
-| One DGX Spark (GB10, 128 GB) | Qwen3.8 Flash Next | TensorFold | being verified: [dgx-spark-qwen3.8-flash-next.md](dgx-spark-qwen3.8-flash-next.md) |
+| One DGX Spark (GB10, 128 GB) | Qwen3.8 Flash Next | TensorFold | tested: [dgx-spark-qwen3.8-flash-next.md](dgx-spark-qwen3.8-flash-next.md) |
 | One 24 GB GPU (4090, 3090), or two to four 3090s | Qwen2.5 VL (AWQ) | vLLM | untested: [vllm.md](vllm.md) |
 | A GPU or a Mac with enough memory | Qwen2.5 VL (GGUF) | llama.cpp | untested: [llama-cpp.md](llama-cpp.md) |
 | Anything Ollama runs on | a model with vision and tools | Ollama | untested: [ollama.md](ollama.md) |

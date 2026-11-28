@@ -1,6 +1,6 @@
 # One DGX Spark: Qwen3.8 Flash Next (TensorFold)
 
-Status: being verified.
+Status: tested. `orah model check` passed on 2026-11-28 (ORAH 8a7ff66, recipe commit b956dba): models 16 ms, chat 0.5 s, tool call 6.4 s, image 1.1 s, with the config below.
 
 Hardware: one DGX Spark (GB10, 128 GB unified memory) with nothing else large on the GPU. Server: [Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold). It serves tool calls and image input, with a 262k token window. This is the model we use and recommend: MiaAI-Lab's [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark) now points to this faster TensorFold recipe.
 
