@@ -66,11 +66,11 @@ def test_wizard_writes_loadable_config(env):
 
 def test_wizard_rotation_is_reshown_and_saved(env):
     log: list[str] = []
-    answers = iter(["n", "90", "y"])  # not upright -> rotate 90 -> accept
+    answers = iter(["n", "90", "y"])  # not like that -> rotate 90 -> accept
     base = scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": ""}, log)
 
     def ask(prompt, default=None):
-        if "upright" in prompt or "Rotation" in prompt:
+        if "look like that" in prompt or "Rotation" in prompt:
             return next(answers)
         return base(prompt, default)
 
@@ -194,7 +194,7 @@ def test_wizard_bad_rotation_reasks(env):
     base = scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": ""})
 
     def ask(prompt, default=None):
-        if "upright" in prompt or "Rotation" in prompt:
+        if "look like that" in prompt or "Rotation" in prompt:
             return next(answers)
         return base(prompt, default)
 
@@ -389,3 +389,101 @@ def test_wizard_port_detect_refuses_to_guess_between_two_new_ports(env):
     path = _run(env, {}, ask=ask, say=said.append)
     assert load_config(path).robot.port == "/dev/ttyUSB0"
     assert any("several new ports" in s for s in said)
+
+
+# --- rotation wording -------------------------------------------------------------------
+
+def test_wizard_rotation_rules_name_what_to_look_for(env):
+    said: list[str] = []
+    log: list[str] = []
+    _run(env, {}, say=said.append,
+         ask=scripted({"arm's USB port": "1", "wrist camera": "1", "overview camera": "2"}, log))
+    assert any("gripper jaws are at the bottom" in s for s in said)
+    assert any("robot's base is at the bottom" in s and "image up = robot forward" in s for s in said)
+    assert any("agent reads directions from the picture" in s for s in said)
+    assert sum("Does it look like that? (y/n)" in p for p in log) == 2
+    assert not any("upright" in p for p in log)
+
+
+def test_wizard_rotation_preview_carries_a_hint_at_the_top(env):
+    import cv2
+    import numpy as np
+
+    _run(env, {"arm's USB port": "1", "wrist camera": "1", "overview camera": ""})
+    shown = cv2.imread(str(env["cache_dir"] / "setup-wrist.png"))
+    raw = cv2.cvtColor(_raw_frame(), cv2.COLOR_RGB2BGR)
+    assert not np.array_equal(shown[:60], raw[:60])  # hint text, apart from the bottom label band
+
+
+# --- going back -------------------------------------------------------------------------
+
+def queued(answers: dict[str, list[str]], log: list[tuple[str, str | None]]):
+    """ask() that pops answers per prompt substring (blank = Enter, takes the default like
+    default_ask), then falls back to the default."""
+
+    def ask(prompt, default=None):
+        log.append((prompt, default))
+        for key, values in answers.items():
+            if key in prompt and values:
+                return values.pop(0) or (default or "")
+        if default is not None:
+            return default
+        raise AssertionError(f"unscripted prompt: {prompt}")
+
+    return ask
+
+
+def _defaults(log, key):
+    return [d for p, d in log if key in p]
+
+
+def test_back_from_cameras_returns_to_port_with_the_earlier_answer_as_default(env):
+    log: list = []
+    path = _run(env, {}, ask=queued({"arm's USB port": ["2", ""], "wrist camera": ["b", ""],
+                                     "overview camera": [""]}, log))
+    assert load_config(path).robot.port == "/dev/ttyACM1"  # blank took the remembered "2"
+    assert _defaults(log, "arm's USB port") == ["1", "2"]
+
+
+def test_back_from_summary_returns_to_model_and_keeps_answers(env):
+    log: list = []
+    said: list[str] = []
+    path = _run(env, {}, say=said.append,
+                ask=queued({"arm's USB port": ["1"], "wrist camera": [""], "overview camera": [""],
+                            "Anthropic model": ["claude-x", ""], "Write this config": ["b", "y"]}, log))
+    assert load_config(path).agents["claude"].model == "claude-x"
+    assert _defaults(log, "Anthropic model") == ["claude-sonnet-4-5", "claude-x"]
+    prompts = [p for p, _ in log]
+    first_write = next(i for i, p in enumerate(prompts) if "Write this config" in p)
+    assert "Anthropic model" in prompts[first_write + 1]
+    assert sum("arm's USB port" in p for p in prompts) == 1  # earlier steps not re-asked
+    assert any("claude-x" in s and "/dev/ttyACM0" in s for s in said)  # the summary
+
+
+def test_b_at_the_first_step_says_there_is_nothing_before_it(env):
+    said: list[str] = []
+    log: list = []
+    path = _run(env, {}, say=said.append,
+                ask=queued({"arm's USB port": ["b", "2"], "wrist camera": [""], "overview camera": [""]},
+                           log))
+    assert load_config(path).robot.port == "/dev/ttyACM1"
+    assert any("nothing before" in s.lower() for s in said)
+
+
+def test_nothing_is_written_or_copied_before_the_final_yes(env, tmp_path):
+    src = tmp_path / "mine.json"
+    src.write_text('{"shoulder_pan": {}}')
+    target = tmp_path / "data" / "calibration" / "bob.json"
+    seen: list[bool] = []
+
+    def ask(prompt, default=None):
+        if "Write this config" in prompt:
+            seen.append(env["config_path"].exists() or target.exists())
+            return "b" if len(seen) == 1 else "n"
+        return scripted({"Calibration:": str(src), "Robot id": "bob", "arm's USB port": "1",
+                         "wrist camera": "", "overview camera": ""})(prompt, default)
+
+    with pytest.raises(SystemExit):
+        _run(env, {}, ask=ask)
+    assert seen == [False, False]
+    assert not env["config_path"].exists() and not target.exists()

@@ -30,8 +30,11 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 <summary>Setup details and doctor fixes</summary>
 
 - **Arm port:** setup lists the USB ports. Not sure which is the arm? Type `d`: unplug the arm when asked, plug it back in, and setup picks the port that appeared.
-- **Cameras:** setup shows one picture with every camera, each with a big number and its name, so you pick the wrist and overview camera by what you see (type `r` to retake it, for example after moving the gripper). Then it shows each chosen camera and asks whether it is upright; pick a rotation until it is.
+- **Cameras:** setup shows one picture with every camera, each with a big number and its name, so you pick the wrist and overview camera by what you see (type `r` to retake it, for example after moving the gripper). Then it shows each chosen camera; pick a rotation until it matches its rule:
+  - *wrist:* the gripper jaws are at the bottom of the image.
+  - *overview:* the robot's base is at the bottom and the arm reaches up into the image (image up is robot forward).
 - **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
+- **Go back:** type `b` at any prompt to return to the previous step. Nothing is written until you say yes to the summary at the end.
 - **Config** is written to `~/.config/orah/config.yaml`. Setup refuses to run while `orahd` is running.
 - **Doctor fixes:**
   - *port not found*: check the cable, `ls /dev/ttyACM*`, and join the `dialout` group;

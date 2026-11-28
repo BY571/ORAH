@@ -252,9 +252,19 @@ def _pick_cameras(cams, ask, say, camera_factory, open_file, cache_dir) -> dict[
             return chosen
 
 
-def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir) -> CameraCfg | None:
+ROTATION_RULES = {
+    "wrist": ("jaws at bottom", "Rotate until the gripper jaws are at the bottom of the image."),
+    "overview": ("base at bottom",
+                 ("Rotate until the robot's base is at the bottom of the image and the arm reaches up "
+                  "into it (image up = robot forward). The agent reads directions from the picture, "
+                  "so a fixed layout helps it.")),
+}
+
+
+def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir,
+                    rotation: int = 0) -> CameraCfg | None:
     """Show frames until the user accepts the rotation. None when the camera cannot be grabbed."""
-    rotation = 0
+    hint, rule = ROTATION_RULES.get(name, ("", f"Rotate the {name} image the way you want it."))
     while True:
         cfg = CameraCfg(backend="opencv", device=device, rotation=rotation)
         try:
@@ -263,12 +273,13 @@ def _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir
             say(f"Camera {name} ({device}) failed, skipping it: {exc}")
             return None
         frame = frame.copy()
+        if hint:
+            _text(frame, hint, (12, 36), 0.9, 2)
         _label_band(frame, f"{name} camera, rotation {rotation}")
         path = cache_dir / f"setup-{name}.png"
-        say(f"Opening {path}: the {name} camera as ORAH will see it.")
+        say(f"Opening {path}: the {name} camera as ORAH will see it. {rule}")
         _show(path, frame, say, open_file)
-        if ask(f"Is the {name} image upright, so the agent sees it the right way up? (y/n)",
-               "y").lower().startswith("y"):
+        if ask(f"{name.capitalize()} camera: Does it look like that? (y/n)", "y").lower().startswith("y"):
             return cfg
         while True:
             answer = ask(f"Rotation for {name}, one of {list(ROTATIONS)}", str(rotation))
@@ -332,6 +343,35 @@ def _range(ask: Ask, axis: str, default: tuple[float, float]) -> tuple[float, fl
             return (lo, hi)
 
 
+class _Back(Exception):
+    """The user typed b: return to the previous step."""
+
+
+def _step_ask(ask: Ask, earlier: dict[str, str], now: dict[str, str]) -> Ask:
+    """ask() for one step: b goes back, and the step's earlier answers become the defaults."""
+
+    def step_ask(prompt: str, default: str | None = None) -> str:
+        answer = ask(prompt, earlier.get(prompt, default))
+        if answer.strip().lower() == "b":
+            raise _Back
+        now[prompt] = answer
+        return answer
+
+    return step_ask
+
+
+def _summary(s: dict) -> str:
+    cams = ", ".join(f"{n} {c.device} (rotation {c.rotation})" for n, c in s["cams"].items()) or "none"
+    ws = ", ".join(f"{a} {lo},{hi}" for a, (lo, hi) in s["workspace"].items())
+    return "\n".join(["Your answers:",
+                      f"  arm port     {s['port']}",
+                      f"  cameras      {cams}",
+                      f"  calibration  {s['calibration_note']}",
+                      f"  robot id     {s['robot_id']}",
+                      f"  workspace    {ws}",
+                      f"  model        {s['model']}"])
+
+
 def run(
     interactive: bool = True,
     *,
@@ -349,6 +389,8 @@ def run(
 ) -> Path:
     """Run the wizard and return the written config path.
 
+    The questions are ordered steps; `b` at any prompt returns to the previous step. Nothing is
+    written or copied until the final yes (a hand calibration is the exception: it runs when chosen).
     `interactive=False` accepts every default (and refuses to overwrite a config).
     """
     if ask is None:
@@ -361,75 +403,119 @@ def run(
     if daemon_running():
         raise SystemExit("orahd is running and owns the arm and cameras: stop it (`orah stop`, "
                          "then end the orahd process) before running setup")
-    say("ORAH setup. Nothing moves the arm except the calibration you do by hand.")
-    port = _pick_port(ask, say, serial_ports)
+    say("ORAH setup. Nothing moves the arm except the calibration you do by hand. "
+        "Type b at any prompt to go back.")
     calibration_dir = paths.data_dir() / "calibration"
+    s: dict = {}
 
-    cam_cfgs: dict[str, CameraCfg] = {}
-    for name, device in _pick_cameras(cameras(), ask, say, camera_factory, open_file, cache_dir).items():
-        cfg = _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir)
-        if cfg is not None:
-            cam_cfgs[name] = cfg
-    if not cam_cfgs:
-        say("Warning: no working camera configured; add one to the config before `orah run`.")
+    def port_step(ask):
+        s["port"] = _pick_port(ask, say, serial_ports)
 
-    found = calibrations()
-    if found:
-        say("lerobot calibration files found on this computer:")
-        for i, f in enumerate(found, 1):
-            day = datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()
-            say(f"  {i}) {f.stem}  (saved {day}, {f})")
-    else:
-        say(f"No lerobot calibration files found under {lerobot_calibration_root()}.")
-    choice = ask("Calibration: tells ORAH where each joint's range is. "
-                 + ("Number of a file above, " if found else "")
-                 + "(c)alibrate now by hand, (s)kip, or a path to a lerobot .json", "s")
-    src: Path | None = None
-    if choice.isdigit() and 1 <= int(choice) <= len(found):
-        src = found[int(choice) - 1]
-        robot_id = src.stem
-        say(f"Robot id is {robot_id}, from the file name.")
-    elif choice.lower() in ("c", "s", ""):
-        robot_id = ask("Robot id: a name for this arm, it names the calibration file", "my_so101")
-    else:
-        src = Path(choice).expanduser()
-        if not src.is_file():
-            raise SystemExit(f"calibration file not found: {src}")
-        robot_id = ask("Robot id: a name for this arm, it names the calibration file", src.stem)
+    def cameras_step(ask):
+        earlier = s.get("cams", {})
+        cam_cfgs: dict[str, CameraCfg] = {}
+        for name, device in _pick_cameras(cameras(), ask, say, camera_factory, open_file, cache_dir).items():
+            prev = earlier.get(name)
+            rotation = prev.rotation if prev is not None and prev.device == device else 0
+            cfg = _confirm_camera(name, device, ask, say, camera_factory, open_file, cache_dir, rotation)
+            if cfg is not None:
+                cam_cfgs[name] = cfg
+        if not cam_cfgs:
+            say("Warning: no working camera configured; add one to the config before `orah run`.")
+        s["cams"] = cam_cfgs
 
-    target = calibration_dir / f"{robot_id}.json"
-    if (src is not None or choice.lower() == "c") and target.exists() and ask(
-        f"Replace the existing calibration {target}? (y/n)", "n"
-    ).lower() != "y":
-        say(f"Keeping the existing calibration {target}")
-    elif src is not None:
-        calibration_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, target)
-        say(f"Copied calibration to {target}")
-    elif choice.lower() == "c":
-        say(CALIBRATION_INSTRUCTIONS)
-        ask("Press Enter when you are holding the arm and ready", "")
-        calibrate(port, robot_id, calibration_dir)
+    def calibration_step(ask):
+        found = calibrations()
+        if found:
+            say("lerobot calibration files found on this computer:")
+            for i, f in enumerate(found, 1):
+                day = datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()
+                say(f"  {i}) {f.stem}  (saved {day}, {f})")
+        else:
+            say(f"No lerobot calibration files found under {lerobot_calibration_root()}.")
+        choice = ask("Calibration: tells ORAH where each joint's range is. "
+                     + ("Number of a file above, " if found else "")
+                     + "(c)alibrate now by hand, (s)kip, or a path to a lerobot .json", "s")
+        src: Path | None = None
+        if choice.isdigit() and 1 <= int(choice) <= len(found):
+            src = found[int(choice) - 1]
+            robot_id = src.stem
+            say(f"Robot id is {robot_id}, from the file name.")
+        elif choice.lower() in ("c", "s", ""):
+            robot_id = ask("Robot id: a name for this arm, it names the calibration file", "my_so101")
+        else:
+            src = Path(choice).expanduser()
+            if not src.is_file():
+                raise SystemExit(f"calibration file not found: {src}")
+            robot_id = ask("Robot id: a name for this arm, it names the calibration file", src.stem)
 
-    say("Workspace box: the volume the gripper tip may enter, in the robot base frame "
-        "(x forward, y left, z up).")
-    workspace = {a: _range(ask, a, DEFAULT_WORKSPACE[a]) for a in "xyz"}
-    model = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
+        target = calibration_dir / f"{robot_id}.json"
+        s["robot_id"], s["copy_from"] = robot_id, None
+        note = f"none yet (calibrate later as {target})"
+        if (src is not None or choice.lower() == "c") and target.exists() and ask(
+            f"Replace the existing calibration {target}? (y/n)", "n"
+        ).lower() != "y":
+            note = f"keep the existing {target}"
+        elif src is not None:
+            s["copy_from"] = src
+            note = f"copy {src} to {target}"
+        elif choice.lower() == "c":
+            say(CALIBRATION_INSTRUCTIONS)
+            say("This runs now, before the summary: going back later does not undo it.")
+            ask("Press Enter when you are holding the arm and ready", "")
+            calibrate(s["port"], robot_id, calibration_dir)
+            note = f"calibrated by hand, saved as {target}"
+        elif target.exists():
+            note = f"existing {target}"
+        s["calibration_note"] = note
+
+    def workspace_step(ask):
+        say("Workspace box: the volume the gripper tip may enter, in the robot base frame "
+            "(x forward, y left, z up).")
+        s["workspace"] = {a: _range(ask, a, DEFAULT_WORKSPACE[a]) for a in "xyz"}
+
+    def model_step(ask):
+        s["model"] = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
+
+    def confirm_step(ask):
+        while True:
+            say(_summary(s))
+            answer = ask("Write this config? (y / b to go back)", "y").strip().lower()
+            if answer == "y":
+                return
+            if answer == "n":
+                raise SystemExit("nothing written")
+            say("Type y to write it, or b to go back.")
+
+    steps = [port_step, cameras_step, calibration_step, workspace_step, model_step, confirm_step]
+    answers: list[dict[str, str]] = [{} for _ in steps]
+    i = 0
+    while i < len(steps):
+        now: dict[str, str] = {}
+        try:
+            steps[i](_step_ask(ask, answers[i], now))
+        except _Back:
+            if i == 0:
+                say("There is nothing before this step.")
+            i = max(i - 1, 0)
+            continue
+        answers[i] = now
+        i += 1
 
     raw = {
-        "agents": {"claude": {"kind": "api", "provider": "anthropic", "model": model,
+        "agents": {"claude": {"kind": "api", "provider": "anthropic", "model": s["model"],
                               "key_env": "ANTHROPIC_API_KEY"}},
         "default_agent": "claude",
         "robot": {
             "backend": "lerobot",
-            "port": port,
-            "robot_id": robot_id,
+            "port": s["port"],
+            "robot_id": s["robot_id"],
             "calibration_dir": str(calibration_dir),
-            "workspace": {a: list(v) for a, v in workspace.items()},
+            "workspace": {a: list(v) for a, v in s["workspace"].items()},
             "home": DEFAULT_HOME,
         },
         "cameras": {n: c.model_dump(mode="json", exclude_defaults=True) | {"backend": "opencv"}
-                    for n, c in cam_cfgs.items()},
+                    for n, c in s["cams"].items()},
     }
     OrahConfig.model_validate(raw)  # never write a config that does not load
 
@@ -443,5 +529,10 @@ def run(
         raise SystemExit(f"generated config is invalid, nothing written: {exc}") from None
     finally:
         tmp.unlink(missing_ok=True)
+    if s["copy_from"] is not None:
+        target = calibration_dir / f"{s['robot_id']}.json"
+        calibration_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(s["copy_from"], target)
+        say(f"Copied calibration to {target}")
     say(f"Wrote {config_path}. Next: set ANTHROPIC_API_KEY, then run `orah doctor`.")
     return config_path
