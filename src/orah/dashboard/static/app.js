@@ -65,7 +65,34 @@ function timeline() { return $("timeline"); }
 const CHAT_WHO = { think: "agent thinks", say: "agent says", system: "system prompt",
   user: "prompt to agent", call: "agent calls", result: "result" };
 
+let waitTimer = null;
+function stopWaiting() {
+  clearInterval(waitTimer); waitTimer = null;
+  const w = $("chat").querySelector(".msg.waiting");
+  if (w) w.remove();
+}
+
+// a live "agent is thinking" bubble with a running seconds counter, until its answer lands
+function startWaiting(t0) {
+  stopWaiting();
+  const box = $("chat");
+  const empty = box.querySelector(".empty");
+  if (empty) empty.remove();
+  const msg = el("div", "msg waiting");
+  msg.appendChild(el("span", "who label", "agent is thinking"));
+  const dots = el("span", "dots");
+  dots.append(el("i", ""), el("i", ""), el("i", ""));
+  const secs = el("span", "secs", "0.0 s");
+  dots.appendChild(secs);
+  msg.appendChild(dots);
+  box.appendChild(msg);
+  box.scrollTop = box.scrollHeight;
+  const start = t0 && Math.abs(Date.now() / 1000 - t0) < 600 ? t0 : Date.now() / 1000;
+  waitTimer = setInterval(() => { secs.textContent = `${(Date.now() / 1000 - start).toFixed(1)} s`; }, 100);
+}
+
 function chat(kind, text, folded) {
+  stopWaiting();
   const box = $("chat");
   const empty = box.querySelector(".empty");
   if (empty) empty.remove();
@@ -82,8 +109,9 @@ function chat(kind, text, folded) {
     msg.appendChild(el("p", "", body));
   }
   box.appendChild(msg);
-  while (box.children.length > 200) box.firstChild.remove();
+  while (box.children.length > 400) box.firstChild.remove();
   if (stick) box.scrollTop = box.scrollHeight;
+  return msg;
 }
 
 function clearTimeline() {
@@ -202,8 +230,27 @@ function onToolCall(d) {
   run.openCalls.push({ name: d.name, body });
 }
 
+function frameUrl(p) {
+  return `/frames/${encodeURIComponent(run.runId)}/${p.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function thumbs(images) {
+  const wrap = el("div", "thumbs");
+  for (const p of images) {
+    const a = el("a");
+    a.href = frameUrl(p); a.target = "_blank"; a.rel = "noopener";
+    const img = el("img");
+    img.src = frameUrl(p); img.alt = p.split("/").pop(); img.loading = "lazy";
+    a.appendChild(img);
+    wrap.appendChild(a);
+  }
+  return wrap;
+}
+
 function onToolResult(d) {
-  chat("result", `${d.name}: ${d.text || ""}`, (d.text || "").length > 160);
+  const m = chat("result", `${d.name}: ${d.text || ""}`, (d.text || "").length > 160);
+  if ((d.images || []).length && run.runId) m.appendChild(thumbs(d.images));
+  if (/^save_/.test(d.name)) loadLibrary();
   run.images += (d.images || []).length;
   renderTech();
   const i = run.openCalls.findIndex((c) => c.name === d.name);
@@ -220,19 +267,13 @@ function onToolResult(d) {
   const lines = MOVES.has(d.name) ? 1 : d.name === "observe" ? 2 : 4;
   if (text) body.appendChild(el("p", "result", firstLines(text, lines)));
   const images = d.images || [];
-  if (images.length && run.runId) {
-    const wrap = el("div", "thumbs");
-    for (const p of images) {
-      const url = `/frames/${encodeURIComponent(run.runId)}/${p.split("/").map(encodeURIComponent).join("/")}`;
-      const a = el("a");
-      a.href = url; a.target = "_blank"; a.rel = "noopener";
-      const img = el("img");
-      img.src = url; img.alt = p.split("/").pop(); img.loading = "lazy";
-      a.appendChild(img);
-      wrap.appendChild(a);
-    }
-    body.appendChild(wrap);
-  }
+  if (images.length && run.runId) body.appendChild(thumbs(images));
+}
+
+function loadLibrary() {
+  fetch("/api/library").then((r) => r.json()).then((l) => {
+    $("x-library").textContent = `${l.skills} skills · ${l.notes} notes`;
+  }).catch(() => {});
 }
 
 function onVerdict(d) {
@@ -257,6 +298,12 @@ function setPhase(phase) {
   $("phase").textContent = word;
   $("end").disabled = !run.task || run.closed || run.ending;
   $("start").disabled = !!run.task && !run.closed;
+  const on = !!run.task && !run.closed;
+  const tr = $("trace");
+  tr.classList.toggle("off", !run.runId);
+  if (run.runId) tr.href = `/api/trace/${encodeURIComponent(run.runId)}`;
+  $("live-dot").classList.toggle("on", on);
+  if (!on) stopWaiting();
 }
 
 function renderTimers() {
@@ -418,6 +465,7 @@ function handle(ev) {
       renderTimers();
       break;
     case "thinking": chat("think", d.text); break;
+    case "model_wait": if (!run.closed) startWaiting(ev.t); break;
     case "prompt": chat(d.role === "system" ? "system" : "user", d.text, d.role === "system"); break;
     case "assistant_text": {
       chat("say", d.text);
@@ -601,7 +649,7 @@ function renderHistory(rows) {
   if (!rows.length) {
     const tr = el("tr");
     const td = el("td", "muted", "No runs for this task yet.");
-    td.colSpan = 8;
+    td.colSpan = 9;
     tr.appendChild(td);
     tb.appendChild(tr);
   }
@@ -619,6 +667,11 @@ function renderHistory(rows) {
       const td = el("td", j === 7 && r.solved === true ? "res-solved" : "", c);
       tr.appendChild(td);
     });
+    const td = el("td");
+    const a = el("a", "trace-link", "trace");
+    a.href = `/api/trace/${encodeURIComponent(r.run_id)}`;
+    td.appendChild(a);
+    tr.appendChild(td);
     tb.appendChild(tr);
   });
   renderTrend(rows);
@@ -684,6 +737,7 @@ setPhase("idle");
 renderTimers();
 setInterval(renderTimers, 100);
 loadHistory();
+loadLibrary();
 connect();
 fetch("/api/info").then((r) => r.json()).then((i) => {
   $("x-model").textContent = i.model

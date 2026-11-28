@@ -3,73 +3,42 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ORAH Run Desk</title>
+<title>ORAH Console</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,800;1,9..144,400&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header class="masthead">
-  <div class="brand">
-    <span class="wordmark">ORAH</span>
-    <span class="label">run desk</span>
-  </div>
-  <div class="label armline" id="armline">arm · checking</div>
+<header class="topbar">
+  <div class="brand"><span class="logo">ORAH</span><span class="sub">console</span></div>
+  <div class="pill" id="armline">arm · checking</div>
+  <div class="pill model"><span class="k">model</span> <span id="x-model">checking</span></div>
+  <div class="flash" id="flash" role="status" aria-live="polite"></div>
+  <button id="stop" class="stop" type="button"><span class="stop-word">STOP ARM</span><span class="hint">halt and hold</span></button>
 </header>
 
-<section class="banner" id="banner">
-  <div class="phase-block">
-    <div class="label">phase</div>
-    <div class="phase" id="phase">Idle</div>
-    <div class="taskline" id="taskline">No run in progress.</div>
-  </div>
-  <div class="timers">
-    <div class="timer" id="timer-explore">
-      <div class="label">explore</div>
-      <div class="clock" id="t-explore">00:00.0</div>
-      <div class="label tokens" id="k-explore">0 tokens</div>
-    </div>
-    <div class="timer" id="timer-inference">
-      <div class="label">inference <span id="t-attempt"></span></div>
-      <div class="clock" id="t-inference">00:00.0</div>
-      <div class="label tokens" id="k-inference">0 tokens</div>
-    </div>
-  </div>
-  <dl class="tech label" id="tech">
-    <div><dt>model</dt><dd id="x-model">checking</dd></div>
-    <div><dt>tokens</dt><dd id="x-tokens">0</dd></div>
-    <div><dt>last turn</dt><dd id="x-context">-</dd></div>
-    <div><dt>tool calls</dt><dd id="x-tools">0</dd></div>
-    <div><dt>images</dt><dd id="x-images">0</dd></div>
-  </dl>
-</section>
-
-<section class="operator">
-  <button id="stop" class="stop" type="button">
-    <span class="stop-word">Stop arm</span>
-    <span class="label">halt and hold</span>
-  </button>
-  <div class="operator-side">
-    <button id="resume" class="ghost" type="button">Resume</button>
-    <button id="home" class="ghost" type="button" title="clear the stop and move to the home pose">Move home</button>
-    <button id="relax" class="ghost" type="button" title="torque off: support the arm first">Relax</button>
-    <button id="end" class="ghost" type="button" disabled>End run</button>
-  </div>
-  <div class="flash label" id="flash" role="status" aria-live="polite"></div>
+<section class="stats" id="banner">
+  <div class="m phase-m"><span class="k">phase</span><span class="v phase" id="phase">Idle</span><span class="s taskline" id="taskline">No run in progress.</span></div>
+  <div class="m timer" id="timer-explore"><span class="k">explore</span><span class="v clock" id="t-explore">00:00.0</span><span class="s tokens" id="k-explore">0 tokens</span></div>
+  <div class="m timer" id="timer-inference"><span class="k">inference <span id="t-attempt"></span></span><span class="v clock" id="t-inference">00:00.0</span><span class="s tokens" id="k-inference">0 tokens</span></div>
+  <div class="m"><span class="k">tokens</span><span class="v" id="x-tokens">0</span><span class="s">last turn <span id="x-context">-</span></span></div>
+  <div class="m"><span class="k">images</span><span class="v" id="x-images">0</span><span class="s">&nbsp;</span></div>
+  <div class="m"><span class="k">library</span><span class="v" id="x-library">-</span><span class="s">carries over between runs</span></div>
+  <div class="m tools-m"><span class="k">tool calls</span><span class="s tools" id="x-tools">0</span></div>
 </section>
 
 <main class="grid">
-  <div class="col col-left">
+  <aside class="col col-left">
     <section class="panel action" id="action" hidden></section>
 
     <section class="panel" id="task-panel">
-      <h2 class="label section">01 · task</h2>
+      <h2 class="ph">task</h2>
       <form id="task-form" autocomplete="off">
         <textarea id="task" rows="3" placeholder="Describe the task for the agent"></textarea>
         <div class="row">
           <button type="button" id="baseline" class="ghost small">Baseline</button>
-          <label class="label judge-pick">judge
+          <label class="judge-pick">judge
             <select id="judge">
               <option value="human">human</option>
               <option value="critic">critic</option>
@@ -81,9 +50,27 @@
       </form>
     </section>
 
+    <section class="panel">
+      <h2 class="ph">arm</h2>
+      <div class="btn-grid">
+        <button id="resume" class="ghost" type="button">Resume</button>
+        <button id="home" class="ghost" type="button" title="clear the stop and move to the home pose">Move home</button>
+        <button id="relax" class="ghost" type="button" title="torque off: support the arm first">Relax</button>
+        <button id="end" class="ghost" type="button" disabled>End run</button>
+      </div>
+      <a id="trace" class="ghost trace off" download>Save reasoning trace (.md)</a>
+    </section>
+
+    <details class="panel log">
+      <summary class="ph">event log</summary>
+      <ol class="timeline" id="timeline">
+        <li class="empty">Start a run to follow the agent here.</li>
+      </ol>
+    </details>
+
     <section class="panel" id="history-panel">
-      <h2 class="label section">04 · history</h2>
-      <label class="label history-pick">task
+      <h2 class="ph">history</h2>
+      <label class="history-pick">task
         <select id="history-task"></select>
       </label>
       <div id="trend" class="trend"></div>
@@ -91,26 +78,19 @@
         <table id="history">
           <thead>
             <tr><th>#</th><th>date</th><th>explore</th><th>first ask</th><th>tries</th>
-              <th>inference</th><th>tokens</th><th>result</th></tr>
+              <th>inference</th><th>tokens</th><th>result</th><th></th></tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
     </section>
-  </div>
+  </aside>
 
-  <div class="col col-right">
-    <section class="panel" id="chat-panel">
-      <h2 class="label section">02 · agent</h2>
-      <div class="chat" id="chat"><p class="empty">What the agent thinks and says appears here.</p></div>
-    </section>
-    <section class="panel">
-      <h2 class="label section">03 · timeline</h2>
-      <ol class="timeline" id="timeline">
-        <li class="empty">Start a run to follow the agent here.</li>
-      </ol>
-    </section>
-  </div>
+  <section class="panel chat-panel" id="chat-panel">
+    <h2 class="ph">conversation <span class="live-dot" id="live-dot"></span></h2>
+    <div class="chat" id="chat"><p class="empty">The conversation with the agent appears here when a run starts.</p></div>
+  </section>
+
 </main>
 <script src="/static/app.js"></script>
 </body>

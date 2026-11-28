@@ -27,7 +27,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -473,6 +473,7 @@ def create_dashboard(
     max_events: int = MAX_EVENTS,
     end_join_s: float = END_JOIN_S,
     agent: str | None = None,
+    library_dir: Path | None = None,
 ) -> FastAPI:
     """The dashboard app. `engine_factory(gate, on_event, judge)` builds a fresh engine for
     each run (with `run(task)`, `cancel()`, `run_id`, and optionally `close()` called once
@@ -680,6 +681,26 @@ def create_dashboard(
         rows = every if wanted is None else [r for r in every if r["task"] == wanted]
         tasks = sorted({r["task"] for r in every if isinstance(r["task"], str)})
         return {"task": wanted, "tasks": tasks, "runs": rows}
+
+    @app.get("/api/library")
+    def library() -> dict:
+        """How many skills and notes the agent has saved (they carry over between runs)."""
+        from orah.library import library_counts
+
+        skills, notes = library_counts(Path(library_dir) if library_dir is not None
+                                       else paths.library_dir())
+        return {"skills": skills, "notes": notes}
+
+    @app.get("/api/trace/{run}")
+    def trace(run: str) -> Response:
+        """The run's reasoning trace as Markdown, downloaded as <run>-trace.md."""
+        from orah.trace import trace_markdown, transcripts
+
+        folder = runs / run
+        if not _RUN_ID.match(run) or not transcripts(folder):
+            raise HTTPException(404, "no trace for that run")
+        return Response(trace_markdown(folder), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{run}-trace.md"'})
 
     @app.get("/frames/{run}/{file:path}")
     def frame(run: str, file: str) -> FileResponse:

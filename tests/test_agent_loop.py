@@ -217,7 +217,8 @@ def test_loop_events(tmp_path):
     loop.add_user_message("go")
     loop.step_until({"finish"})
     assert events[0][0] == "prompt"  # the user prompt opens the conversation
-    events = events[1:]
+    assert [k for k, _ in events].count("model_wait") == 2  # one per model turn
+    events = [e for e in events[1:] if e[0] != "model_wait"]
     kinds = [k for k, _ in events]
     assert kinds == ["assistant_text", "tool_call", "tool_result", "tool_call"]
     assert events[3][1]["name"] == "finish"  # the stop tool is shown, then returned

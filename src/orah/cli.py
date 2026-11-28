@@ -400,9 +400,18 @@ def run(
     explore_steps: int = typer.Option(80, "--explore-steps", help="Model turns per explore segment."),
     host: str = typer.Option("127.0.0.1", "--host", help="Dashboard bind address."),
     port: int = typer.Option(8766, "--port", help="Dashboard port."),
+    library: str = typer.Option("ask", "--library",
+                                help="reuse the saved skills and notes, start fresh (the old "
+                                     "library is archived, not deleted), or ask."),
     config: Path | None = ConfigOpt,
 ) -> None:
     """Start ORAH: the daemon (arm and cameras), the dashboard, and open it in the browser.
     Ctrl+C stops everything and leaves the arm holding its pose."""
+    from orah.library import choose_library
+
+    if library not in ("ask", "reuse", "fresh"):
+        typer.echo("--library must be reuse, fresh or ask")
+        raise typer.Exit(2)
+    choose_library(library, ask=lambda q: typer.prompt(q, default="y"), say=typer.echo)
     dashboard(agent=agent, critic_agent=critic_agent, max_steps=max_steps,
               explore_steps=explore_steps, host=host, port=port, config=config)

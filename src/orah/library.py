@@ -173,3 +173,42 @@ class Library:
                 scored.append((score, _success_rate(e.uses), e))
         scored.sort(key=lambda t: (-t[0], -t[1], t[2].name))
         return [e for _, _, e in scored[:k]]
+
+
+def library_counts(root: Path) -> tuple[int, int]:
+    """(skills, notes) in the library at `root`; (0, 0) when there is none."""
+    try:
+        index = json.loads((Path(root) / "index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0, 0
+    kinds = [e.get("kind") for e in index.values() if isinstance(e, dict)]
+    return kinds.count("skill"), kinds.count("note")
+
+
+def choose_library(mode: str, ask=None, say=print, root: Path | None = None) -> Path | None:
+    """Reuse the saved library or start fresh. Fresh moves the old one to
+    `library-archive/<time>` (never deletes it). `mode` "ask" asks only when there is something
+    to reuse. Returns the archive path when one was made."""
+    import datetime
+    import shutil
+
+    from orah import paths
+
+    root = Path(root) if root is not None else paths.library_dir()
+    skills, notes = library_counts(root)
+    if not root.exists() or (skills + notes == 0 and not any(root.iterdir())):
+        return None
+    if mode == "ask":
+        answer = (ask or (lambda q: "y"))(
+            f"Library: {skills} skills, {notes} notes from earlier runs. Reuse it? "
+            "(y = reuse, n = start fresh; the old one is archived)").strip().lower()
+        mode = "fresh" if answer.startswith("n") else "reuse"
+    if mode == "reuse":
+        say(f"reusing the library: {skills} skills, {notes} notes")
+        return None
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    archive = root.parent / "library-archive" / stamp
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(root), str(archive))
+    say(f"starting with an empty library; the old one is in {archive}")
+    return archive

@@ -974,3 +974,23 @@ def test_info_names_the_agent_and_model(tmp_path):
         info = client.get("/api/info").json()
     assert info["agent"] == name and info["model"] == cfg.agents[name].model
     assert info["kind"] == cfg.agents[name].kind
+
+
+def test_trace_download_and_library_count(tmp_path):
+    from orah.dashboard.app import create_dashboard
+    from orah.library import Library
+
+    runs = tmp_path / "runs"
+    (runs / "r1").mkdir(parents=True)
+    (runs / "r1" / "transcript.jsonl").write_text(json.dumps(
+        {"role": "assistant", "text": "", "reasoning": "think hard"}))
+    Library(tmp_path / "lib").save_note("n1", "x", [], run_id="r1")
+    app = create_dashboard(daemon_config(), lambda *a: None, operator=FakeOperator(),
+                           runs_dir=runs, port=8766, library_dir=tmp_path / "lib")
+    with TestClient(app, base_url=BASE) as client:
+        r = client.get("/api/trace/r1")
+        assert r.status_code == 200 and "> think hard" in r.text
+        assert "r1-trace.md" in r.headers["content-disposition"]
+        assert client.get("/api/trace/nope").status_code == 404
+        assert client.get("/api/trace/..%2Fx").status_code == 404
+        assert client.get("/api/library").json() == {"skills": 0, "notes": 1}

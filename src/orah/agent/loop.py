@@ -150,6 +150,7 @@ class AgentLoop:
             if steps >= self.max_steps:
                 return LoopOutcome("max_steps", steps=steps)
             try:
+                self._emit("model_wait", {"step": self.step + 1})
                 msg = self.model.complete(self._context(), self.tools)
             except _MODEL_ERRORS as exc:
                 reason = f"{MODEL_ERROR}: {type(exc).__name__}: {_short(' '.join(str(exc).split()))}"
