@@ -512,7 +512,7 @@ INK = (34, 34, 38)
 MUTED = (150, 144, 132)
 BASE_FILL = (222, 214, 198)
 ACCENT = (18, 104, 112)    # deep teal, the one accent: the workspace
-DIAGRAM_SIZE = (1560, 900)  # width, height
+DIAGRAM_SIZE = (1000, 700)  # width, height
 _PANEL = 700  # px, the top view is _PANEL square
 
 
@@ -567,126 +567,60 @@ def _arrow(img, a, b, label, label_at):
 
 
 def workspace_diagram(ws: dict, points: list | None = None):
-    """RGB picture of the SO-101 from above and from the side with the workspace `ws`
-    ({radius m, angle deg, z m}) shaded, numbers in cm and degrees, and taught tip points."""
+    """RGB picture of the SO-101 seen from above, robot at the bottom facing up, with the
+    allowed area for the gripper tip shaded and labelled in cm and degrees."""
     import cv2
     import numpy as np
 
     width, height = DIAGRAM_SIZE
     img = np.full((height, width, 3), BG, np.uint8)
-    geo = _arm_geometry()
-    ax = so101.PAN_AXIS_X_M
     (r0, r1), (a0, a1), (z0, z1) = (ws[f] for f in WS_FIELDS)
-    top_reach = (geo["lift_x"] - ax) + geo["reach"]  # around the turning axis, at shoulder height
-    half = max(top_reach, r1) + 0.04
-    s_px = _PANEL / (2 * half)
-    left1, left2, top = 40, 40 + _PANEL + 80, 150
+    ax = so101.PAN_AXIS_X_M
+    side = max(r1 * math.sin(math.radians(max(abs(a0), abs(a1), 30))), 0.15)
+    s_px = min((width - 360) / (2 * side), (height - 250) / (r1 + 0.02))
+    cx, cy = width / 2, height - 125         # the turning axis on screen
 
-    _put(img, "Workspace", (40, 62), 1.5, serif=True, thick=2)
-    _put(img, f"The gripper tip stays {_ws_text(ws)}.", (40, 104), 0.68)
+    def p(r, a_deg):                          # radius, angle (0 ahead = up, + = robot's left)
+        t = math.radians(a_deg)
+        return (cx - r * math.sin(t) * s_px, cy - r * math.cos(t) * s_px)
 
-    # from above: x to the right, y (the robot's left) up
-    def p1(x, y):
-        return (left1 + (x - (ax - half)) * s_px, top + (half - y) * s_px)
+    _put(img, "Where the gripper may go", (40, 62), 1.3, serif=True, thick=2)
+    _put(img, f"Seen from above. Distances from the point the base turns around. "
+             f"Height: {_typed('z', z0)} to {_typed('z', z1)} cm above the table.",
+         (40, 100), 0.65, MUTED)
 
-    _put(img, "FROM ABOVE", (left1, top - 14), 0.55, MUTED, 1)
-    cv2.rectangle(img, (left1, top), (left1 + _PANEL, top + _PANEL), BASE_FILL, 1)
-    circle = [p1(ax + top_reach * math.cos(t), top_reach * math.sin(t))
-              for t in np.linspace(0, 2 * math.pi, 241)]
-    _dashed(img, circle, MUTED)
-    _put(img, "full reach", p1(ax, top_reach + 0.012), 0.5, MUTED, anchor="center")
-    arc = np.radians(np.linspace(a0, a1, max(2, int(a1 - a0) + 1)))
-    sector = ([p1(ax + r1 * math.cos(t), r1 * math.sin(t)) for t in arc]
-              + [p1(ax + r0 * math.cos(t), r0 * math.sin(t)) for t in arc[::-1]])
-    _shade(img, sector, ACCENT)
-    cv2.polylines(img, [np.int32(sector)], True, ACCENT, 3, cv2.LINE_AA)
-    _dashed(img, [p1(ax, 0), p1(ax + half - 0.01, 0)], MUTED)
-    _put(img, "0 deg, straight ahead", p1(ax + half - 0.015, 0.012), 0.48, MUTED, anchor="right")
-    for a in (a0, a1):
-        t = math.radians(a)
-        side = "left" if a > 0 else "right" if a < 0 else "ahead"
-        at = p1(ax + (r1 + 0.03) * math.cos(t), (r1 + 0.03) * math.sin(t))
-        _put(img, f"{_num(a)} deg {side}", (at[0], at[1] + 6), 0.58, ACCENT, 2, anchor="center")
-    mid = math.radians((a0 + a1) / 2)
-    for r in (r0, r1):
-        at = p1(ax + r * math.cos(mid), r * math.sin(mid))
-        cv2.circle(img, tuple(map(int, at)), 4, ACCENT, -1, cv2.LINE_AA)
-        _put(img, f"{_typed('radius', r)} cm", (at[0] + 8, at[1] + 24), 0.58, ACCENT, 2)
-    foot = [p1(x, y) for x, y in so101.BASE_FOOTPRINT_M]
+    arc = np.linspace(a0, a1, max(2, int(a1 - a0) + 1))
+    area = [p(r1, a) for a in arc] + [p(r0, a) for a in arc[::-1]]
+    _shade(img, area, ACCENT, 0.25)
+    cv2.polylines(img, [np.int32(area)], True, ACCENT, 3, cv2.LINE_AA)
+
+    # the robot: base footprint, turned so the arm faces up
+    foot = [p(math.hypot(x - ax, y), math.degrees(math.atan2(y, x - ax)))
+            for x, y in so101.BASE_FOOTPRINT_M]
     cv2.fillPoly(img, [np.int32(foot)], BASE_FILL, cv2.LINE_AA)
     cv2.polylines(img, [np.int32(foot)], True, INK, 2, cv2.LINE_AA)
-    origin = p1(0, 0)
-    _arrow(img, origin, p1(0.0, 0.10), "y left", (origin[0] - 70, p1(0, 0.10)[1] - 6))
-    _arrow(img, p1(-0.10, -0.09), p1(0.0, -0.09), "x forward",
-           (p1(-0.10, 0)[0], p1(0, -0.115)[1]))
-    cv2.circle(img, tuple(map(int, origin)), 5, INK, -1, cv2.LINE_AA)
-    _put(img, "origin", (origin[0] - 14, origin[1] + 5), 0.5, anchor="right")
-    axis_px = tuple(map(int, p1(ax, 0)))
-    cv2.circle(img, axis_px, 7, INK, 2, cv2.LINE_AA)
-    cv2.circle(img, axis_px, 2, INK, -1, cv2.LINE_AA)
-    label = p1(ax + 0.02, 0.085)
-    cv2.line(img, axis_px, (int(label[0]) - 4, int(label[1]) + 4), INK, 1, cv2.LINE_AA)
-    _put(img, "turning axis", label, 0.5)
+    _put(img, "robot, front facing up", (cx + 0.07 * s_px, cy + 6), 0.6, INK, 1)
 
-    # from the side: x to the right, z up; the band turns with the base
-    z_top = geo["lift_z"] + geo["reach"] + 0.03
-    z_top = max(z_top, z1 + 0.05)
-
-    def p2(x, z):
-        return (left2 + (x - (ax - half)) * s_px, top + (z_top - z) * s_px)
-
-    _put(img, "FROM THE SIDE (the band turns with the base)", (left2, top - 14), 0.55, MUTED, 1)
-    table = p2(ax - half, 0)[1]
-    cv2.line(img, (left2, int(table)), (left2 + _PANEL, int(table)), INK, 2, cv2.LINE_AA)
-    for hx in range(left2, left2 + _PANEL, 18):
-        cv2.line(img, (hx, int(table) + 14), (hx + 12, int(table) + 2), MUTED, 1, cv2.LINE_AA)
-    _put(img, "table", (left2 + _PANEL - 4, table + 32), 0.5, MUTED, anchor="right")
-    lift = (geo["lift_x"], geo["lift_z"])
-    reach_arc = [p2(lift[0] + geo["reach"] * math.cos(t), lift[1] + geo["reach"] * math.sin(t))
-                 for t in np.linspace(-math.pi, math.pi, 241)
-                 if lift[1] + geo["reach"] * math.sin(t) >= 0]
-    _dashed(img, reach_arc, MUTED)
-    _put(img, "full reach", p2(lift[0], lift[1] + geo["reach"] + 0.012), 0.5, MUTED,
-         anchor="center")
-    band = [p2(ax + r0, z0), p2(ax + r1, z0), p2(ax + r1, z1), p2(ax + r0, z1)]
-    _shade(img, band, ACCENT)
-    cv2.polylines(img, [np.int32(band)], True, ACCENT, 3, cv2.LINE_AA)
-    for z in (z0, z1):
-        at = p2(ax + r1, z)
-        _put(img, f"{_typed('z', z)} cm", (at[0] + 10, at[1] + (6 if z == z1 else -6)), 0.58,
-             ACCENT, 2)
-    for r in (r0, r1):
-        at = p2(ax + r, z1)
-        _put(img, f"{_typed('radius', r)} cm", (at[0], at[1] - 12), 0.58, ACCENT, 2,
+    # distances along the middle, angles at the outer corners
+    mid = (a0 + a1) / 2
+    for r, dy in ((r0, -14), (r1, -14)):
+        at = p(r, mid)
+        _put(img, f"{_typed('radius', r)} cm", (at[0], at[1] + dy), 0.75, ACCENT, 2,
              anchor="center")
-    base = [p2(-0.0224, 0), p2(0.0646, 0), p2(0.0646, so101.BASE_HEIGHT_M),
-            p2(-0.0224, so101.BASE_HEIGHT_M)]
-    cv2.fillPoly(img, [np.int32(base)], BASE_FILL, cv2.LINE_AA)
-    cv2.polylines(img, [np.int32(base)], True, INK, 2, cv2.LINE_AA)
-    _dashed(img, [p2(ax, 0), p2(ax, z_top - 0.02)], INK)
-    _put(img, "turning axis", p2(ax - 0.008, 0.25), 0.5, anchor="right")
-    cv2.circle(img, tuple(map(int, p2(*lift))), 5, INK, 2, cv2.LINE_AA)
-    _put(img, "shoulder", (p2(*lift)[0] - 12, p2(*lift)[1] - 10), 0.45, MUTED, anchor="right")
-    o2 = p2(0, 0)
-    _arrow(img, (o2[0], o2[1] + 40), (p2(0.10, 0)[0], o2[1] + 40), "x forward",
-           (p2(0.10, 0)[0] + 8, o2[1] + 46))
-    _arrow(img, p2(-0.07, 0), p2(-0.07, 0.10), "z up", (p2(-0.07, 0)[0] - 50, p2(0, 0.11)[1]))
-    cv2.circle(img, tuple(map(int, o2)), 5, INK, -1, cv2.LINE_AA)
-    _put(img, "origin", (o2[0] - 10, o2[1] + 24), 0.5, anchor="right")
+    for a in (a0, a1):
+        side = "left" if a > 0 else "right" if a < 0 else "ahead"
+        at = p(r1, a)
+        _put(img, f"{_num(abs(a))} deg {side}", (at[0] + (-14 if a > 0 else 14), at[1] + 6), 0.7,
+             ACCENT, 2, anchor="right" if a > 0 else "left")
 
-    for n, p in enumerate(points or [], 1):
-        r, a, z = _polar(p)
-        for at in (p1(p[0], p[1]), p2(ax + r, z)):
-            c = tuple(map(int, at))
-            cv2.circle(img, c, 7, ACCENT, -1, cv2.LINE_AA)
-            cv2.circle(img, c, 7, INK, 1, cv2.LINE_AA)
-            _put(img, str(n), (c[0] + 10, c[1] + 5), 0.5, INK, 1)
+    for n, q in enumerate(points or [], 1):
+        r, a, _ = _polar(q)
+        c = tuple(map(int, p(r, a)))
+        cv2.circle(img, c, 8, ACCENT, -1, cv2.LINE_AA)
+        cv2.circle(img, c, 8, INK, 1, cv2.LINE_AA)
+        _put(img, str(n), (c[0] + 11, c[1] + 5), 0.55, INK, 1)
 
-    _ruler(img, left1 + 16, top + _PANEL - 18, s_px)
-    _ruler(img, left2 + 16, top + _PANEL - 18, s_px)
-    _put(img, "Measured from the turning axis, about 6 cm in front of the back edge of the base. "
-         "Angles: 0 = straight ahead, positive = the robot's left.", (40, height - 26), 0.55,
-         MUTED)
+    _ruler(img, 40, height - 30, s_px)
     return img
 
 
