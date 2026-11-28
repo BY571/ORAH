@@ -289,3 +289,136 @@ def test_openai_empty_assistant_turn_gets_a_placeholder():
             Message(role="user", text="more")]
     make_model(_openai_cfg(), route.client).complete(msgs, [])
     assert route.body()["messages"][1] == {"role": "assistant", "content": "(no text)"}
+
+
+# --- local model options ------------------------------------------------------------------
+
+LOCAL_URL = "http://spark:8888/v1/chat/completions"
+
+
+def _local_cfg(**kw):
+    d = {"kind": "local", "provider": "openai_compat", "model": "m", "endpoint": "http://spark:8888/v1"}
+    d.update(kw)
+    return AgentCfg(**d)
+
+
+def test_timeout_defaults_differ_for_api_and_local():
+    assert _openai_cfg().timeout_s == 120
+    assert _local_cfg().timeout_s == 600
+    assert _local_cfg(timeout_s=30).timeout_s == 30
+
+
+def test_old_configs_without_the_new_fields_still_load():
+    cfg = _local_cfg()
+    assert cfg.extra_body == {} and cfg.max_tokens is None and cfg.temperature is None
+
+
+def test_openai_sends_extra_body_max_tokens_and_temperature():
+    route = Mock(LOCAL_URL, _openai_reply({"role": "assistant", "content": "hi"}))
+    cfg = _local_cfg(extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                     max_tokens=512, temperature=0.2)
+    make_model(cfg, route.client).complete([Message(role="user", text="x")], [])
+    body = route.body()
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["max_tokens"] == 512 and body["temperature"] == 0.2
+
+
+def test_openai_omits_unset_sampling_options():
+    route = Mock(LOCAL_URL, _openai_reply({"role": "assistant", "content": "hi"}))
+    make_model(_local_cfg(), route.client).complete([Message(role="user", text="x")], [])
+    assert "max_tokens" not in route.body() and "temperature" not in route.body()
+
+
+def test_openai_client_uses_the_configured_timeout():
+    model = make_model(_local_cfg(timeout_s=42), Mock(LOCAL_URL).client)
+    assert model.client.timeout == 42
+
+
+def test_anthropic_uses_max_tokens_when_set():
+    route = Mock(ANTHROPIC_URL, _anthropic_ok())
+    make_model(_anthropic_cfg(max_tokens=100), route.client).complete([Message(role="user", text="x")], [])
+    assert route.body()["max_tokens"] == 100
+
+
+def test_reasoning_content_is_not_the_reply_and_is_not_replayed():
+    route = Mock(LOCAL_URL, _openai_reply(
+        {"role": "assistant", "content": "answer", "reasoning_content": "secret thoughts"}))
+    model = make_model(_local_cfg(), route.client)
+    out = model.complete([Message(role="user", text="x")], [])
+    assert out.text == "answer"
+    model.complete([Message(role="user", text="x"), out, Message(role="user", text="y")], [])
+    assert "secret thoughts" not in route.requests[1].content.decode()
+
+
+@pytest.mark.parametrize("content", [
+    "<think>plan the move</think>\n\nanswer",
+    "  <think>\nplan\nthe move\n</think>answer",
+    "plan the move</think>\nanswer",  # templates that open the block in the prompt
+])
+def test_leading_think_block_is_stripped(content):
+    route = Mock(LOCAL_URL, _openai_reply({"role": "assistant", "content": content}))
+    out = make_model(_local_cfg(), route.client).complete([Message(role="user", text="x")], [])
+    assert out.text == "answer"
+
+
+def test_think_tags_later_in_the_text_are_kept():
+    text = "answer, and <think>this</think> is quoted"
+    route = Mock(LOCAL_URL, _openai_reply({"role": "assistant", "content": text}))
+    out = make_model(_local_cfg(), route.client).complete([Message(role="user", text="x")], [])
+    assert out.text == text
+
+
+class Flaky:
+    """Answers with the given (status or exception) sequence, then a good reply."""
+
+    def __init__(self, failures, reply=None):
+        self.failures = list(failures)
+        self.reply = reply or _openai_reply({"role": "assistant", "content": "ok"})
+        self.calls = 0
+
+    def respond(self, request):
+        self.calls += 1
+        if self.failures:
+            f = self.failures.pop(0)
+            if isinstance(f, Exception):
+                raise f
+            return httpx2.Response(f, json={"error": {"message": "boom"}})
+        return httpx2.Response(200, json=self.reply)
+
+    @property
+    def client(self):
+        return httpx2.Client(transport=httpx2.MockTransport(self.respond))
+
+
+@pytest.mark.parametrize("failure", [500, 503, httpx2.ConnectError("refused")])
+def test_one_retry_on_5xx_or_connection_error(failure):
+    server = Flaky([failure])
+    out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
+    assert out.text == "ok" and server.calls == 2
+
+
+def test_second_failure_is_raised():
+    server = Flaky([500, 500])
+    with pytest.raises(openai.InternalServerError):
+        make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
+    assert server.calls == 2
+
+
+def test_client_errors_are_not_retried():
+    server = Flaky([400])
+    with pytest.raises(openai.BadRequestError):
+        make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
+    assert server.calls == 1
+
+
+@pytest.mark.parametrize("message, word", [
+    ('"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set', "tool"),
+    ("This model does not support image input", "image"),
+])
+def test_rejected_tools_or_images_name_the_agent_and_the_check(message, word):
+    route = Mock(LOCAL_URL, {"error": {"message": message}}, status=400)
+    model = make_model(_local_cfg(), route.client, name="qwen-spark")
+    with pytest.raises(ModelError) as info:
+        model.complete([Message(role="user", text="x", images=[ImagePart("w", PNG)])], [FakeTool()])
+    text = str(info.value)
+    assert "qwen-spark" in text and word in text and "orah model check qwen-spark" in text

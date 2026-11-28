@@ -78,18 +78,23 @@ class AnthropicModel:
     def __init__(self, cfg: AgentCfg, http_client: Any = None) -> None:
         self.cfg = cfg
         key = read_api_key(cfg)
-        kwargs: dict[str, Any] = {"api_key": key}
+        kwargs: dict[str, Any] = {"api_key": key, "timeout": cfg.timeout_s}
         if cfg.endpoint:
             kwargs["base_url"] = cfg.endpoint
         self.client = anthropic.Anthropic(http_client=http_client, **kwargs)
+
+    def list_models(self) -> list[str]:
+        return [m.id for m in self.client.models.list()]
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:
         system, msgs = _to_anthropic(messages)
         kwargs: dict[str, Any] = {
             "model": self.cfg.model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": self.cfg.max_tokens or MAX_TOKENS,
             "messages": msgs,
         }
+        if self.cfg.extra_body:
+            kwargs["extra_body"] = self.cfg.extra_body
         if system:
             kwargs["system"] = system
         if tools:

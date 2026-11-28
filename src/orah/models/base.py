@@ -63,11 +63,12 @@ def read_api_key(cfg: AgentCfg) -> str | None:
     return None
 
 
-def make_model(cfg: AgentCfg, http_client: Any = None) -> ChatModel:
+def make_model(cfg: AgentCfg, http_client: Any = None, name: str | None = None) -> ChatModel:
+    """The backend for one agent; `name` (the agent's key in the config) is used in errors."""
     if cfg.provider == "anthropic":
         from orah.models.anthropic_model import AnthropicModel
 
         return AnthropicModel(cfg, http_client)
     from orah.models.openai_compat import OpenAICompatModel
 
-    return OpenAICompatModel(cfg, http_client)
+    return OpenAICompatModel(cfg, http_client, name=name)

@@ -1,7 +1,7 @@
 """Pydantic config models and loader."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
@@ -25,6 +25,10 @@ class AgentCfg(_Model):
     key_env: str | None = None
     runs_on: str | None = None
     max_images_in_context: int = 6
+    extra_body: dict[str, Any] = {}  # merged into each request, e.g. chat_template_kwargs
+    timeout_s: float | None = None  # per request; None means 120 for api, 600 for local
+    max_tokens: int | None = None
+    temperature: float | None = None  # openai_compat only
 
     @model_validator(mode="after")
     def _check(self) -> "AgentCfg":
@@ -32,6 +36,8 @@ class AgentCfg(_Model):
             raise ValueError("key_env is required for kind 'api'")
         if self.kind == "local" and not self.endpoint:
             raise ValueError("endpoint is required for kind 'local'")
+        if self.timeout_s is None:
+            self.timeout_s = 600.0 if self.kind == "local" else 120.0
         return self
 
 

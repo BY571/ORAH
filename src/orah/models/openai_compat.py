@@ -1,12 +1,13 @@
 """OpenAI-compatible chat completions backend (OpenAI, vLLM, llama.cpp, Ollama...)."""
 
 import json
+import re
 from typing import Any
 
 import openai
 
 from orah.config import AgentCfg
-from orah.models.base import ImagePart, Message, ToolCall, ToolSpec, read_api_key
+from orah.models.base import ImagePart, Message, ModelError, ToolCall, ToolSpec, read_api_key
 
 _LOCAL_DUMMY_KEY = "not-needed"
 _IMAGE_NOTE = "(image attached in the next message)"
@@ -85,25 +86,76 @@ def _tool_defs(tools: list[ToolSpec]) -> list[dict[str, Any]]:
     ]
 
 
+# A reasoning block some servers leave at the start of the content. The opening tag may be
+# missing when the chat template already put it in the prompt.
+_THINK = re.compile(r"^\s*(?:<think>)?.*?</think>\s*", re.DOTALL)
+
+
+def _strip_think(text: str) -> str:
+    stripped = text.lstrip()
+    if stripped.startswith("<think>") or ("</think>" in text and "<think>" not in text):
+        return _THINK.sub("", text, count=1)
+    return text
+
+
+def _rejection(exc: openai.APIStatusError, sent_tools: bool, sent_images: bool) -> str | None:
+    """What a 400/422 says the server cannot do: "tool calls", "image input", or None."""
+    if exc.status_code not in (400, 422):
+        return None
+    text = str(exc).lower()
+    if sent_tools and ("tool" in text or "function" in text):
+        return "tool calls"
+    if sent_images and any(w in text for w in ("image", "vision", "multimodal", "multi-modal")):
+        return "image input"
+    return None
+
+
 class OpenAICompatModel:
-    def __init__(self, cfg: AgentCfg, http_client: Any = None) -> None:
+    def __init__(self, cfg: AgentCfg, http_client: Any = None, name: str | None = None) -> None:
         self.cfg = cfg
+        self.name = name or cfg.model
         key = read_api_key(cfg)
+        # retries are done here (once, on connection errors and 5xx), not by the SDK
+        kwargs: dict[str, Any] = {"timeout": cfg.timeout_s, "max_retries": 0, "http_client": http_client}
         if cfg.kind == "local":
-            self.client = openai.OpenAI(
-                base_url=cfg.endpoint, api_key=key or _LOCAL_DUMMY_KEY, http_client=http_client
-            )
+            self.client = openai.OpenAI(base_url=cfg.endpoint, api_key=key or _LOCAL_DUMMY_KEY, **kwargs)
         else:
-            kwargs: dict[str, Any] = {"api_key": key}
             if cfg.endpoint:
                 kwargs["base_url"] = cfg.endpoint
-            self.client = openai.OpenAI(http_client=http_client, **kwargs)
+            self.client = openai.OpenAI(api_key=key, **kwargs)
+
+    def list_models(self) -> list[str]:
+        return [m.id for m in self.client.models.list()]
+
+    def _create(self, kwargs: dict[str, Any]) -> Any:
+        try:
+            return self.client.chat.completions.create(**kwargs)
+        except openai.APITimeoutError:
+            raise  # already waited timeout_s; a second wait helps nobody
+        except (openai.APIConnectionError, openai.InternalServerError):
+            return self.client.chat.completions.create(**kwargs)
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:
         kwargs: dict[str, Any] = {"model": self.cfg.model, "messages": _to_openai(messages)}
         if tools:
             kwargs["tools"] = _tool_defs(tools)
-        resp = self.client.chat.completions.create(**kwargs)
+        if self.cfg.max_tokens is not None:
+            kwargs["max_tokens"] = self.cfg.max_tokens
+        if self.cfg.temperature is not None:
+            kwargs["temperature"] = self.cfg.temperature
+        if self.cfg.extra_body:
+            kwargs["extra_body"] = self.cfg.extra_body
+        try:
+            resp = self._create(kwargs)
+        except openai.APIStatusError as exc:
+            what = _rejection(exc, bool(tools), any(m.images for m in messages))
+            if what is None:
+                raise
+            raise ModelError(
+                f"agent {self.name}: the server at {self.cfg.endpoint or 'the API'} rejected "
+                f"{what} for model {self.cfg.model} ({exc.status_code}: {exc.message}). ORAH needs "
+                f"tool calls and image input; run `orah model check {self.name}`"
+            ) from exc
         msg = resp.choices[0].message
         calls: list[ToolCall] = []
         for tc in msg.tool_calls or []:
@@ -115,4 +167,5 @@ class OpenAICompatModel:
             except (ValueError, TypeError):
                 args = {"_invalid_arguments": raw}
             calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args))
-        return Message(role="assistant", text=msg.content or "", tool_calls=calls)
+        # reasoning_content (vLLM, llama.cpp) is not the reply and is never replayed
+        return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls)

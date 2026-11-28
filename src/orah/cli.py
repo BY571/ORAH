@@ -215,8 +215,8 @@ def run(
             raise typer.Exit(2)
     try:
         task_text = resolve_task(task)
-        model = make_model(cfg.agents[agent])
-        critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
+        model = make_model(cfg.agents[agent], name=agent)
+        critic = make_model(cfg.agents[critic_agent], name=critic_agent) if critic_agent else None
     except (ValueError, ModelError) as exc:
         typer.echo(str(exc))
         raise typer.Exit(1) from None
@@ -306,8 +306,8 @@ def dashboard(
         # CodeSession cannot be reused); whatever was built is closed if a later step fails
         made: list = []
         try:
-            model = make_model(cfg.agents[agent])
-            critic = make_model(cfg.agents[critic_agent]) if critic_agent else None
+            model = make_model(cfg.agents[agent], name=agent)
+            critic = make_model(cfg.agents[critic_agent], name=critic_agent) if critic_agent else None
             robot = Robot(url, client="agent")
             made.append(robot)
             cams = Cameras(url, client="agent")
