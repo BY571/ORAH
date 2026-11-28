@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from conftest import DAEMON_HOME, daemon_config
 
@@ -110,6 +112,43 @@ def test_doctor_local_endpoint_unreachable_is_warning_only():
     c = checks["agent l: endpoint reachable"]
     assert not c.ok and c.warning
     assert not doctor.failed(list(checks.values()))
+
+
+LOCAL_AGENT = {"l": {"kind": "local", "provider": "openai_compat", "model": "m", "endpoint": "http://h:1/v1/"}}
+
+
+def _models_server(ids, seen=None):
+    def get(url, timeout):
+        if seen is not None:
+            seen.append(url)
+        if url == "http://h:1/v1/models":
+            data = [{"id": i, "object": "model"} for i in ids]
+            return HttpResult(200, json.dumps({"object": "list", "data": data}).encode())
+        raise ConnectionError("refused")
+
+    return get
+
+
+def test_doctor_local_model_listed_points_to_model_check():
+    seen: list[str] = []
+    checks = _run(_cfg(agents=LOCAL_AGENT), http_get=_models_server(["m", "x"], seen))
+    assert checks["agent l: endpoint reachable"].ok
+    c = checks["agent l: model listed"]
+    assert c.ok and "orah model check l" in c.detail
+    assert "http://h:1/v1/models" in seen
+
+
+def test_doctor_local_model_missing_is_a_warning_naming_the_ids():
+    checks = _run(_cfg(agents=LOCAL_AGENT), http_get=_models_server(["other"]))
+    c = checks["agent l: model listed"]
+    assert not c.ok and c.warning and "other" in c.detail
+    assert not doctor.failed(list(checks.values()))
+
+
+def test_doctor_local_unreachable_skips_the_model_check():
+    checks = _run(_cfg(agents=LOCAL_AGENT))
+    assert "agent l: model listed" not in checks
+    assert "orah model check l" in checks["agent l: endpoint reachable"].detail
 
 
 def test_doctor_lerobot_missing_port_and_calibration(tmp_path):

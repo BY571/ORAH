@@ -199,18 +199,40 @@ def _check_home(cfg: OrahConfig, arm_factory) -> Check:
     return Check(name, worst == 0.0, "ok" if worst == 0.0 else desc)
 
 
-def _check_agent(name: str, cfg: OrahConfig, environ: Mapping[str, str], http_get) -> Check:
+def _model_ids(body: bytes) -> list[str] | None:
+    """The ids in an OpenAI style GET /models answer, or None if it is not one."""
+    data = _json(body).get("data")
+    if not isinstance(data, list):
+        return None
+    return [str(m["id"]) for m in data if isinstance(m, dict) and "id" in m]
+
+
+def _check_agent(name: str, cfg: OrahConfig, environ: Mapping[str, str], http_get) -> list[Check]:
     agent = cfg.agents[name]
     if agent.kind == "api":
         label = f"agent {name}: {agent.key_env} set"
         ok = bool(environ.get(agent.key_env or ""))
-        return Check(label, ok, "set" if ok else f"environment variable {agent.key_env} is empty or unset")
-    label = f"agent {name}: endpoint reachable"
+        return [Check(label, ok, "set" if ok else f"environment variable {agent.key_env} is empty or unset")]
+    full = f"run `orah model check {name}` for the full test"
+    url = f"{(agent.endpoint or '').rstrip('/')}/models"
     try:
-        http_get(agent.endpoint or "", PROBE_TIMEOUT_S)  # any HTTP answer means reachable
-        return Check(label, True, agent.endpoint or "", warning=True)
+        r = http_get(url, PROBE_TIMEOUT_S)  # any HTTP answer means reachable
     except Exception as exc:  # noqa: BLE001 diagnostics report any failure
-        return Check(label, False, f"{agent.endpoint}: {exc or type(exc).__name__}", warning=True)
+        return [Check(f"agent {name}: endpoint reachable", False,
+                      f"{agent.endpoint}: {exc or type(exc).__name__}; start the server, then {full}",
+                      warning=True)]
+    checks = [Check(f"agent {name}: endpoint reachable", True, agent.endpoint or "", warning=True)]
+    label = f"agent {name}: model listed"
+    ids = _model_ids(r.body) if r.status == 200 else None
+    if ids is None:
+        checks.append(Check(label, False, f"{url} answered {r.status} without a model list; {full}",
+                            warning=True))
+    elif agent.model in ids:
+        checks.append(Check(label, True, f"{agent.model}; {full}", warning=True))
+    else:
+        checks.append(Check(label, False, f"{agent.model} not served; the server has: "
+                            f"{', '.join(ids) or 'no models'}", warning=True))
+    return checks
 
 
 def _check_library() -> Check:
@@ -247,7 +269,8 @@ def run_checks(
     else:
         checks += [_check_camera(n, cfg, camera_factory) for n in cfg.cameras]
     checks.append(_check_home(cfg, arm_factory))
-    checks += [_check_agent(n, cfg, environ, http_get) for n in cfg.agents]
+    for n in cfg.agents:
+        checks += _check_agent(n, cfg, environ, http_get)
     checks.append(_check_library())
     return checks
 
