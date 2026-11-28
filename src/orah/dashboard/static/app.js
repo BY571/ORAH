@@ -767,10 +767,42 @@ const THEMES = [
   ["mint", "Mint", "#0b1210", "#4ade80"],
   ["violet", "Violet", "#0f0d16", "#a78bfa"],
   ["light", "Light", "#f5f7fa", "#0e8f99"],
+  ["custom", "Custom", "#101418", "#ff9f1c"],
 ];
+// a custom theme is two picks, background and accent; every other color is mixed from them
+const VARS = ["--bg", "--panel", "--panel-2", "--line", "--ink", "--muted", "--faint", "--accent",
+  "--accent-soft", "--accent-ink"];
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const luma = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+const mix = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(", ")})`;
+function customVars(bg, accent) {
+  const b = hexRgb(bg), a = hexRgb(accent);
+  const ink = luma(b) < 0.5 ? [237, 237, 237] : [23, 32, 43];
+  return {
+    "--bg": bg, "--panel": mix(b, ink, 0.04), "--panel-2": mix(b, ink, 0.08),
+    "--line": mix(b, ink, 0.17), "--ink": `rgb(${ink.join(", ")})`, "--muted": mix(b, ink, 0.6),
+    "--faint": mix(b, ink, 0.38), "--accent": accent, "--accent-soft": `rgba(${a.join(", ")}, 0.13)`,
+    "--accent-ink": luma(a) > 0.55 ? "#0e0e0e" : "#ffffff",
+  };
+}
+function loadCustom() {
+  try { return JSON.parse(localStorage.getItem("orah-custom")) || null; } catch (err) { return null; }
+}
 function applyTheme(name) {
-  if (name === "console") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = name;
+  const root = document.documentElement;
+  for (const v of VARS) root.style.removeProperty(v);
+  if (name === "custom") {
+    const c = loadCustom() || { bg: "#101418", accent: "#ff9f1c" };
+    const vars = customVars(c.bg, c.accent);
+    delete root.dataset.theme;
+    for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    root.style.colorScheme = luma(hexRgb(c.bg)) < 0.5 ? "dark" : "light";
+    $("c-bg").value = c.bg; $("c-accent").value = c.accent;
+    const sw = document.querySelector('.theme-opt[data-theme="custom"] .swatch');
+    if (sw) sw.style.background = `linear-gradient(90deg, ${c.bg} 55%, ${c.accent} 55%)`;
+  } else if (name === "console") delete root.dataset.theme;
+  else root.dataset.theme = name;
+  $("custom-row").hidden = name !== "custom";
   try { localStorage.setItem("orah-theme", name); } catch (err) { /* private window: not remembered */ }
   document.querySelectorAll(".theme-opt").forEach((b) => b.classList.toggle("on", b.dataset.theme === name));
 }
@@ -788,6 +820,12 @@ function applyTheme(name) {
   let saved = "mono";
   try { saved = localStorage.getItem("orah-theme") || "mono"; } catch (err) { /* ignore */ }
   applyTheme(THEMES.some((t) => t[0] === saved) ? saved : "mono");
+  const onPick = () => {
+    try { localStorage.setItem("orah-custom", JSON.stringify({ bg: $("c-bg").value, accent: $("c-accent").value })); } catch (err) { /* ignore */ }
+    applyTheme("custom");
+  };
+  $("c-bg").oninput = onPick;
+  $("c-accent").oninput = onPick;
   $("gear").onclick = (e) => { e.stopPropagation(); $("settings").hidden = !$("settings").hidden; };
   document.addEventListener("click", (e) => {
     if (!$("settings").hidden && !$("settings").contains(e.target)) $("settings").hidden = true;
