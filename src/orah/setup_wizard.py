@@ -14,7 +14,7 @@ import yaml
 
 from orah import paths
 from orah.backends import make_camera
-from orah.config import CameraCfg, ConfigError, OrahConfig, load_config
+from orah.config import AgentCfg, CameraCfg, ConfigError, OrahConfig, load_config
 
 Ask = Callable[[str, str | None], str]
 
@@ -113,6 +113,26 @@ def orahd_running() -> bool:
         return bool(r.status_code == 403 or (r.status_code == 200 and json.loads(r.content).get("ok") is True))
     except Exception:  # noqa: BLE001 nothing listening is the normal case
         return False
+
+
+DEFAULT_LOCAL_URL = "http://localhost:8000/v1"
+
+
+def fetch_model_ids(base_url: str) -> list[str]:
+    """The model ids an OpenAI compatible server lists at GET {base_url}/models."""
+    import httpx
+
+    r = httpx.get(f"{base_url.rstrip('/')}/models", timeout=5.0)
+    r.raise_for_status()
+    return [str(m["id"]) for m in r.json().get("data", [])]
+
+
+def run_model_check(name: str, cfg: AgentCfg) -> bool:
+    from orah import model_check
+
+    results = model_check.run_checks(name, cfg)
+    print(model_check.format_results(results))
+    return all(r.ok for r in results)
 
 
 def lerobot_calibrate(port: str, robot_id: str, calibration_dir: Path) -> None:
@@ -369,7 +389,7 @@ def _summary(s: dict) -> str:
                       f"  calibration  {s['calibration_note']}",
                       f"  robot id     {s['robot_id']}",
                       f"  workspace    {ws}",
-                      f"  model        {s['model']}"])
+                      f"  model        {s['model_note']}"])
 
 
 def run(
@@ -386,6 +406,8 @@ def run(
     calibrate: Callable[[str, str, Path], None] = lerobot_calibrate,
     daemon_running: Callable[[], bool] = orahd_running,
     calibrations: Callable[[], list[Path]] = lerobot_calibration_files,
+    list_models: Callable[[str], list[str]] = fetch_model_ids,
+    check_model: Callable[[str, AgentCfg], bool] = run_model_check,
 ) -> Path:
     """Run the wizard and return the written config path.
 
@@ -474,8 +496,44 @@ def run(
             "(x forward, y left, z up).")
         s["workspace"] = {a: _range(ask, a, DEFAULT_WORKSPACE[a]) for a in "xyz"}
 
+    def source_step(ask):
+        while True:
+            answer = ask("Model: (a) Anthropic API or (l) local endpoint (any OpenAI compatible "
+                         "server, see recipes/README.md)", "a").strip().lower()
+            if answer in ("a", "l"):
+                s["source"] = answer
+                return
+            say("Type a or l.")
+
     def model_step(ask):
-        s["model"] = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
+        if s["source"] == "a":
+            model = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
+            s["agent_name"], s["model_note"] = "claude", f"{model} (Anthropic API)"
+            s["agent"] = {"kind": "api", "provider": "anthropic", "model": model,
+                          "key_env": "ANTHROPIC_API_KEY"}
+            return
+        url = ask("Base URL of the server (OpenAI compatible, ends in /v1)", DEFAULT_LOCAL_URL).strip()
+        try:
+            ids = list_models(url)
+        except Exception as exc:  # noqa: BLE001 the user can still type the id
+            say(f"Could not list the models at {url.rstrip('/')}/models: {exc}")
+            ids = []
+        if ids:
+            say("Models the server lists:")
+            for i, model_id in enumerate(ids, 1):
+                say(f"  {i}) {model_id}")
+            while True:
+                choice = ask("Number of the model the agent uses", "1").strip()
+                if choice.isdigit() and 1 <= int(choice) <= len(ids):
+                    model = ids[int(choice) - 1]
+                    break
+                say(f"Type a number from 1 to {len(ids)}.")
+        else:
+            model = ""
+            while not model:
+                model = ask("Model id the server serves (type it, or b to go back)", None).strip()
+        s["agent_name"], s["model_note"] = "local", f"{model} at {url} (local)"
+        s["agent"] = {"kind": "local", "provider": "openai_compat", "model": model, "endpoint": url}
 
     def confirm_step(ask):
         while True:
@@ -487,7 +545,8 @@ def run(
                 raise SystemExit("nothing written")
             say("Type y to write it, or b to go back.")
 
-    steps = [port_step, cameras_step, calibration_step, workspace_step, model_step, confirm_step]
+    steps = [port_step, cameras_step, calibration_step, workspace_step, source_step, model_step,
+             confirm_step]
     answers: list[dict[str, str]] = [{} for _ in steps]
     i = 0
     while i < len(steps):
@@ -503,9 +562,8 @@ def run(
         i += 1
 
     raw = {
-        "agents": {"claude": {"kind": "api", "provider": "anthropic", "model": s["model"],
-                              "key_env": "ANTHROPIC_API_KEY"}},
-        "default_agent": "claude",
+        "agents": {s["agent_name"]: s["agent"]},
+        "default_agent": s["agent_name"],
         "robot": {
             "backend": "lerobot",
             "port": s["port"],
@@ -534,5 +592,12 @@ def run(
         calibration_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(s["copy_from"], target)
         say(f"Copied calibration to {target}")
-    say(f"Wrote {config_path}. Next: set ANTHROPIC_API_KEY, then run `orah doctor`.")
+    if s["source"] == "l":
+        say(f"Wrote {config_path}.")
+        if ask("Run `orah model check local` now (lists models, chats, calls a tool, reads an "
+               "image)? (y/n)", "y").strip().lower() == "y":
+            check_model("local", AgentCfg(**s["agent"]))
+        say("Next: run `orah doctor`.")
+    else:
+        say(f"Wrote {config_path}. Next: set ANTHROPIC_API_KEY, then run `orah doctor`.")
     return config_path

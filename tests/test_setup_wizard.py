@@ -487,3 +487,72 @@ def test_nothing_is_written_or_copied_before_the_final_yes(env, tmp_path):
         _run(env, {}, ask=ask)
     assert seen == [False, False]
     assert not env["config_path"].exists() and not target.exists()
+
+
+# --- local model endpoint -------------------------------------------------------------
+
+BASE = {"arm's USB port": "1", "wrist camera": "", "overview camera": ""}
+
+
+def _local_env(env, ids=("other", "Qwen3.8-Flash-Next"), fail=False):
+    asked: list[str] = []
+    checked: list = []
+
+    def list_models(url):
+        asked.append(url)
+        if fail:
+            raise ConnectionError("refused")
+        return list(ids)
+
+    def check_model(name, cfg):
+        checked.append((name, cfg))
+        return True
+
+    return {"list_models": list_models, "check_model": check_model}, asked, checked
+
+
+def test_local_endpoint_is_picked_by_number_and_becomes_the_default_agent(env):
+    seams, asked, checked = _local_env(env)
+    path = _run(env, {**BASE, "(a) Anthropic API or (l) local": "l", "Base URL": "http://spark:8888/v1",
+                      "Number of the model": "2", "model check": "y"}, **seams)
+    cfg = load_config(path)
+    assert cfg.default_agent == "local" and list(cfg.agents) == ["local"]
+    a = cfg.agents["local"]
+    assert (a.kind, a.provider, a.endpoint, a.model) == (
+        "local", "openai_compat", "http://spark:8888/v1", "Qwen3.8-Flash-Next")
+    assert asked == ["http://spark:8888/v1"]
+    assert [(n, c.model) for n, c in checked] == [("local", "Qwen3.8-Flash-Next")]
+
+
+def test_local_endpoint_default_url_and_declined_check(env):
+    seams, asked, checked = _local_env(env)
+    log: list = []
+    path = _run(env, {}, ask=queued({**{k: [v] for k, v in BASE.items()},
+                                     "(a) Anthropic API or (l) local": ["l"], "Base URL": [""],
+                                     "Number of the model": ["9", "1"], "model check": ["n"]}, log),
+                **seams)
+    assert asked == ["http://localhost:8000/v1"]
+    assert load_config(path).agents["local"].model == "other"
+    assert sum("Number of the model" in p for p, _ in log) == 2  # 9 is out of range: asked again
+    assert checked == []
+
+
+def test_local_endpoint_without_a_model_list_asks_for_the_id(env):
+    seams, _, _ = _local_env(env, fail=True)
+    said: list[str] = []
+    path = _run(env, {**BASE, "(a) Anthropic API or (l) local": "l", "Model id": "my-model",
+                      "model check": "n"}, say=said.append, **seams)
+    assert load_config(path).agents["local"].model == "my-model"
+    assert any("refused" in s for s in said)
+
+
+def test_back_from_the_local_model_returns_to_the_choice(env):
+    seams, _, checked = _local_env(env)
+    log: list = []
+    path = _run(env, {}, ask=queued({**{k: [v] for k, v in BASE.items()},
+                                     "(a) Anthropic API or (l) local": ["l", "a"], "Base URL": ["b"]},
+                                    log), **seams)
+    cfg = load_config(path)
+    assert cfg.default_agent == "claude" and cfg.agents["claude"].kind == "api"
+    assert _defaults(log, "(a) Anthropic API or (l) local") == ["a", "l"]
+    assert checked == []
