@@ -3,6 +3,7 @@
 
 const BASELINE = "place the green cube in the grey bin";
 const STEP_LIMIT_REASON = "explore step limit reached";
+const MODEL_ERROR = "model error";
 const PHASE_WORDS = {
   idle: "Idle", starting: "Starting", explore: "Explore",
   awaiting_acceptance: "Awaiting acceptance", inference: "Inference",
@@ -274,17 +275,22 @@ function showJudging(seq) {
 }
 
 // Continue (more explore steps) and Resume (the arm) are separate acts (R40)
+// A failed model call (reason "model error: ...") is answered with Continue: the arm was not stopped
 function showPaused(reason, seq) {
   const stepLimit = reason === STEP_LIMIT_REASON;
+  const modelError = reason.startsWith(MODEL_ERROR);
   const a = actionPanel("paused", stepLimit ? "The agent used its explore steps."
-                                            : "The arm is stopped.");
+                                  : modelError ? "The model call failed."
+                                               : "The arm is stopped.");
   a.appendChild(el("p", "", stepLimit
     ? "Grant another round of explore steps, or end the run."
-    : `${reason}. Make the scene safe, then press Resume: the arm may move again and the agent carries on.`));
+    : modelError
+      ? `${reason}. Check the model server, then press Retry: the agent carries on from its last turn.`
+      : `${reason}. Make the scene safe, then press Resume: the arm may move again and the agent carries on.`));
   const row = el("div", "row");
-  const go = el("button", "primary", stepLimit ? "Continue exploring" : "Resume");
+  const go = el("button", "primary", stepLimit ? "Continue exploring" : modelError ? "Retry" : "Resume");
   go.type = "button";
-  go.onclick = stepLimit
+  go.onclick = stepLimit || modelError
     ? () => post("/api/continue", { seq }, "continuing")
     : () => post("/api/resume", null, "resumed");
   const end = el("button", "ghost", "End run");

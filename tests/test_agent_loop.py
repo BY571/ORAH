@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import pytest
 from conftest import ScriptedModel, say
 
 from orah.agent.loop import AgentLoop
@@ -264,3 +265,46 @@ def test_reasoning_goes_to_the_transcript_but_not_back_to_the_model(tmp_path):
     assert "reasoning" not in rows[0]  # only turns that have reasoning carry the field
     sent = model.calls[1][0]
     assert all(not m.reasoning for m in sent)
+
+
+def _failing(exc):
+    def item(_messages, _tools):
+        raise exc
+    return item
+
+
+def _model_errors():
+    import httpx2
+    import openai
+
+    from orah.models import ModelError
+
+    req = httpx2.Request("POST", "http://spark:8888/v1/chat/completions")
+    return [ModelError("the server rejected tool calls"), openai.APITimeoutError(request=req),
+            openai.APIConnectionError(request=req),
+            openai.InternalServerError("boom", response=httpx2.Response(500, request=req),
+                                       body=None)]
+
+
+@pytest.mark.parametrize("exc", _model_errors(), ids=lambda e: type(e).__name__)
+def test_a_model_error_halts_for_the_operator_and_the_loop_can_go_on(tmp_path, exc):
+    calls = []
+    model = ScriptedModel([_failing(exc), say("", ("finish", {"summary": "s"}))])
+    loop = AgentLoop(model, [make_tool("observe", calls)], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    out = loop.step_until({"finish"})
+    assert out.kind == "halted" and out.steps == 0
+    assert out.args["reason"].startswith("model error: ")
+    assert type(exc).__name__ in out.args["reason"]
+    loop.add_user_message("carry on")
+    out = loop.step_until({"finish"})
+    assert out.kind == "tool" and out.tool_name == "finish"
+    assert [m.role for m in model.calls[1][0]] == ["user", "user"]
+
+
+def test_a_bug_in_the_model_code_is_not_swallowed(tmp_path):
+    model = ScriptedModel([_failing(KeyError("oops"))])
+    loop = AgentLoop(model, [], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    with pytest.raises(KeyError):
+        loop.step_until({"finish"})

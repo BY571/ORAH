@@ -1,7 +1,8 @@
 """AgentLoop: model turns and tool calls until a stop tool, a halt or the step limit.
 
 A halt is the stop tool, a move that returned stopped/watchdog, MAX_MOVE_ERRORS consecutive
-move errors, or whatever `halt_check` reports; the engine then pauses for the operator.
+move errors, a failed model call (reason "model error: ..."), or whatever `halt_check`
+reports; the engine then pauses for the operator.
 
 Every message is appended to a JSONL transcript (images stored as frame files next to it).
 Only the newest `max_images_in_context` images are sent to the model; older ones become a
@@ -22,19 +23,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anthropic
 import cv2
 import numpy as np
+import openai
 
-from orah.models import ImagePart, Message
+from orah.models import ImagePart, Message, ModelError
 from orah.tools import Tool, ToolResult
 
-__all__ = ["AgentLoop", "LoopOutcome", "encode_frame"]
+__all__ = ["MODEL_ERROR", "AgentLoop", "LoopOutcome", "encode_frame"]
 
 MAX_SIDE = 640
 NO_TOOL_NUDGE = "No tool call in your last message. To continue, call a tool."
 HALTED_MOVE = re.compile(r"^move (stopped|watchdog)\b")
 MOVE_RESULT = re.compile(r"^move (\w+)\b")
 MAX_MOVE_ERRORS = 2  # consecutive move "error" results that halt the loop (R50)
+MODEL_ERROR = "model error"  # prefix of a halt reason when the model call failed
+# a failed model call (server down, timeout, rejected request) pauses the run, not ends it
+_MODEL_ERRORS = (ModelError, openai.APIError, anthropic.APIError)
 MAX_RESULT_CHARS = 8_000  # of each tool result's text in the model context (full in transcript)
 
 
@@ -141,7 +147,11 @@ class AgentLoop:
                 return LoopOutcome("interrupted", steps=steps)
             if steps >= self.max_steps:
                 return LoopOutcome("max_steps", steps=steps)
-            msg = self.model.complete(self._context(), self.tools)
+            try:
+                msg = self.model.complete(self._context(), self.tools)
+            except _MODEL_ERRORS as exc:
+                reason = f"{MODEL_ERROR}: {type(exc).__name__}: {_short(' '.join(str(exc).split()))}"
+                return LoopOutcome("halted", args={"reason": reason}, steps=steps)
             steps += 1
             self.step += 1
             msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls),

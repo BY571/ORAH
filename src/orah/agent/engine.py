@@ -25,7 +25,7 @@ import httpx
 
 from orah import paths
 from orah.agent import judge as judges
-from orah.agent.loop import AgentLoop, LoopOutcome
+from orah.agent.loop import MODEL_ERROR, AgentLoop, LoopOutcome
 from orah.agent.prompts import explore_prompt, inference_prompt
 from orah.config import OrahConfig
 from orah.tools import Tool, ToolResult
@@ -144,6 +144,9 @@ class TerminalGate:
     def wait_operator(self, reason: str) -> str:
         if reason == STEP_LIMIT_REASON:
             prompt = f"{reason}: press Enter to continue exploring or type 'end' "
+        elif reason.startswith(MODEL_ERROR):
+            prompt = (f"the model call failed ({reason}). Check the model server, then press "
+                      "Enter to retry or type 'end' ")
         else:
             prompt = (f"arm stopped: {reason}. Run `orah resume` in another terminal, then "
                       "press Enter to continue or type 'end' ")
@@ -464,10 +467,16 @@ class RunEngine:
             if out.kind != "halted":
                 return out
             reason = (out.args or {}).get("reason", "stopped")
-            self._emit("error", {"message": f"arm stopped: {reason}", "paused": True})
+            model_failed = reason.startswith(MODEL_ERROR)
+            self._emit("error", {"message": reason if model_failed else f"arm stopped: {reason}",
+                                 "paused": True})
             self._wait_operator(reason)
-            loop.add_user_message(f"The operator resumed the arm after the stop ({reason}). "
-                                  "You can move again.")
+            if model_failed:
+                loop.add_user_message(f"Your last turn failed ({reason}); the operator resumed "
+                                      "the run. Carry on with the task.")
+            else:
+                loop.add_user_message(f"The operator resumed the arm after the stop ({reason}). "
+                                      "You can move again.")
             self._set_phase(phase)
 
     def _wait_operator(self, reason: str) -> None:

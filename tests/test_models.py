@@ -487,3 +487,9 @@ def test_a_turn_with_only_tool_calls_is_not_retried():
     out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")],
                                                            [FakeTool()])
     assert out.tool_calls and len(server.bodies) == 1
+
+
+def test_rate_limit_is_retried_once():
+    server = Flaky([429])
+    out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
+    assert out.text == "ok" and server.calls == 2

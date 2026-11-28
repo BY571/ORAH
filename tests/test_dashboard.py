@@ -905,3 +905,14 @@ print("left", flush=True)
     took = time.monotonic() - t0
     assert "left" in res.stdout, res.stderr
     assert took < 6, f"exit took {took:.1f} s"
+
+
+def test_app_js_knows_the_pause_reasons_the_engine_uses():
+    from pathlib import Path
+
+    from orah.agent.engine import STEP_LIMIT_REASON
+    from orah.agent.loop import MODEL_ERROR
+
+    js = (Path(__file__).parents[1] / "src/orah/dashboard/static/app.js").read_text()
+    assert f'const STEP_LIMIT_REASON = "{STEP_LIMIT_REASON}";' in js
+    assert f'const MODEL_ERROR = "{MODEL_ERROR}";' in js

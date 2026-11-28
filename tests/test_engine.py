@@ -325,6 +325,27 @@ def test_two_move_errors_in_a_row_pause_for_the_operator(env):
     assert res.solved is False
 
 
+def test_model_error_pauses_and_the_run_goes_on_after_continue(env):
+    from orah.models import ModelError
+
+    def fail(_messages, _tools):
+        raise ModelError("server said no")
+
+    eng, model, gate = env.build(
+        [fail, say("", ("request_inference", {"plan": "p"}))],
+        {"operator": ["continue"], "accept": [("end", None)]})
+    eng.run(TASK)
+    assert gate.reasons == ["model error: ModelError: server said no"]
+    paused = [e.data for e in env.events if e.kind == "phase" and e.data["phase"] == "paused"]
+    assert paused == [{"phase": "paused", "reason": gate.reasons[0]}]
+    errors = [e.data["message"] for e in env.events if e.kind == "error"]
+    assert errors and "arm stopped" not in errors[0] and "server said no" in errors[0]
+    assert env.robot.stops == 0
+    sent, _ = model.calls[1]
+    assert sent[-1].role == "user" and "model error" in sent[-1].text
+    assert gate.plans == ["p"]  # the run carried on to the next turn
+
+
 def test_resume_refused_until_latch_clears(env):
     class StubbornGate(Gate):
         def wait_operator(self, reason):
@@ -658,6 +679,9 @@ def test_terminal_gate_words_prompt_by_reason():
                                  "or type 'end'")
     assert "orah resume" not in prompts[0]
     assert prompts[1].startswith("arm stopped: move watchdog: no heartbeat. Run `orah resume`")
+    assert gate.wait_operator("model error: APITimeoutError: Request timed out.") == "continue"
+    assert prompts[2].startswith("the model call failed (model error: APITimeoutError")
+    assert "orah resume" not in prompts[2]
 
 
 def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
@@ -678,12 +702,12 @@ def test_cli_run_failure_is_one_clean_line(live_daemon, tmp_path, monkeypatch):
 
     class Broken:
         def complete(self, messages, tools):
-            raise orah.models.ModelError("environment variable K is not set")
+            raise RuntimeError("the kernel fell over")  # a model error pauses instead
 
     monkeypatch.setattr(orah.models, "make_model", lambda *a, **k: Broken())
     monkeypatch.setattr(orah.session, "CodeSession", lambda *a, **k: FakeSession([]))
     res = CliRunner().invoke(app, ["run", "baseline", "--config", str(cfg)])
     assert res.exit_code == 1, res.output
     assert "Traceback" not in res.output
-    assert "environment variable K is not set" in res.output
+    assert "the kernel fell over" in res.output
     assert "folder:" in res.output

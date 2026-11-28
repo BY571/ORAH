@@ -115,7 +115,7 @@ class OpenAICompatModel:
         self.cfg = cfg
         self.name = name or cfg.model
         key = read_api_key(cfg)
-        # retries are done here (once, on connection errors and 5xx), not by the SDK
+        # retries are done here (once, on connection errors, 429 and 5xx), not by the SDK
         kwargs: dict[str, Any] = {"timeout": cfg.timeout_s, "max_retries": 0, "http_client": http_client}
         if cfg.kind == "local":
             self.client = openai.OpenAI(base_url=cfg.endpoint, api_key=key or _LOCAL_DUMMY_KEY, **kwargs)
@@ -132,7 +132,7 @@ class OpenAICompatModel:
             return self.client.chat.completions.create(**kwargs)
         except openai.APITimeoutError:
             raise  # already waited timeout_s; a second wait helps nobody
-        except (openai.APIConnectionError, openai.InternalServerError):
+        except (openai.APIConnectionError, openai.InternalServerError, openai.RateLimitError):
             return self.client.chat.completions.create(**kwargs)
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:
