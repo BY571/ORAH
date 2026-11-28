@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from orah import paths
-from orah.config import ConfigError, load_config
+from orah.config import ConfigError, WorkspaceBox, WorkspaceSector, load_config
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "config.example.yaml"
 
@@ -43,9 +43,44 @@ def test_local_agent_requires_endpoint(tmp_path):
         load_config(p)
 
 
+def _box(r, **over):
+    r["robot"]["workspace"] = {"x": [0.1, 0.4], "y": [-0.25, 0.25], "z": [0.0, 0.3], **over}
+
+
+def test_workspace_box_still_loads(tmp_path):
+    cfg = load_config(_write(tmp_path, _box))
+    assert isinstance(cfg.robot.workspace, WorkspaceBox)
+    assert cfg.robot.workspace.x == (0.1, 0.4)
+
+
 def test_workspace_box_min_lt_max(tmp_path):
-    p = _write(tmp_path, lambda r: r["robot"]["workspace"].update(x=[0.3, 0.1]))
-    with pytest.raises(ConfigError, match=r"robot\.workspace\.x"):
+    p = _write(tmp_path, lambda r: _box(r, x=[0.3, 0.1]))
+    with pytest.raises(ConfigError, match=r"robot\.workspace\.box\.x"):
+        load_config(p)
+
+
+def test_example_workspace_is_a_sector():
+    ws = load_config(EXAMPLE).robot.workspace
+    assert isinstance(ws, WorkspaceSector)
+    assert (ws.radius, ws.angle, ws.z) == ((0.12, 0.35), (-60.0, 60.0), (0.0, 0.30))
+
+
+@pytest.mark.parametrize(("field", "value", "msg"), [
+    ("radius", [0.3, 0.1], "min must be less than max"),
+    ("radius", [-0.1, 0.3], "radius min must be >= 0"),
+    ("angle", [-200, 60], "angle must lie within -180..180"),
+    ("angle", [60, -60], "min must be less than max"),
+    ("z", [0.3, 0.3], "min must be less than max"),
+])
+def test_workspace_sector_is_validated(tmp_path, field, value, msg):
+    p = _write(tmp_path, lambda r: r["robot"]["workspace"].update({field: value}))
+    with pytest.raises(ConfigError, match=rf"robot\.workspace\.sector\.{field}: .*{msg}"):
+        load_config(p)
+
+
+def test_workspace_mixing_box_and_sector_keys_is_rejected(tmp_path):
+    p = _write(tmp_path, lambda r: r["robot"]["workspace"].update(x=[0.1, 0.4]))
+    with pytest.raises(ConfigError, match=r"robot\.workspace"):
         load_config(p)
 
 

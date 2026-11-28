@@ -2,10 +2,18 @@
 
 import warnings
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Tag,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from orah import paths
 
@@ -63,12 +71,57 @@ class WorkspaceBox(_Model):
         return v
 
 
+class WorkspaceSector(_Model):
+    """A slice of a ring around the base's turning axis (the shoulder_pan axis).
+
+    radius: metres measured horizontally from the axis; angle: degrees of the direction from
+    the axis, 0 = straight ahead (+x), positive = the robot's left (+y); z: metres up.
+    """
+
+    radius: tuple[float, float]
+    angle: tuple[float, float]
+    z: tuple[float, float]
+
+    @field_validator("radius", "angle", "z")
+    @classmethod
+    def _min_lt_max(cls, v: tuple[float, float]) -> tuple[float, float]:
+        if v[0] >= v[1]:
+            raise ValueError(f"min must be less than max, got {v}")
+        return v
+
+    @field_validator("radius")
+    @classmethod
+    def _radius_nonnegative(cls, v: tuple[float, float]) -> tuple[float, float]:
+        if v[0] < 0:
+            raise ValueError(f"radius min must be >= 0, got {v}")
+        return v
+
+    @field_validator("angle")
+    @classmethod
+    def _angle_in_range(cls, v: tuple[float, float]) -> tuple[float, float]:
+        if not all(-180.0 <= a <= 180.0 for a in v):
+            raise ValueError(f"angle must lie within -180..180 degrees, got {v}")
+        return v
+
+
+def _workspace_kind(v: Any) -> str:
+    if isinstance(v, WorkspaceSector) or (isinstance(v, dict) and "radius" in v):
+        return "sector"
+    return "box"
+
+
+Workspace = Annotated[
+    Annotated[WorkspaceBox, Tag("box")] | Annotated[WorkspaceSector, Tag("sector")],
+    Discriminator(_workspace_kind),
+]
+
+
 class RobotCfg(_Model):
     backend: Literal["lerobot", "fake"]
     port: str
     robot_id: str
     calibration_dir: Path | None = None
-    workspace: WorkspaceBox
+    workspace: Workspace  # a box {x, y, z} or a sector {radius, angle, z}
     table_z: float = 0.0
     table_margin: float = 0.01
     max_joint_speed_dps: float = 60.0

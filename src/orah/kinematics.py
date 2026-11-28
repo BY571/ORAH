@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 from lerobot.model.kinematics import RobotKinematics
 
+from orah.so101 import PAN_AXIS_X_M
+
 URDF_PATH = Path(__file__).parent / "assets" / "so101.urdf"
 
 # Frame names in so101.urdf. The elbow frame sits on the elbow_flex axis, the wrist frame on
@@ -26,9 +28,9 @@ ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wris
 IK_TOLERANCE_M = 0.005
 # (shoulder_lift, elbow_flex, wrist_flex) restarts tried when the seed does not converge
 FALLBACK_POSTURES = [(-60, 60, 0), (-20, 40, 40), (20, 60, 20), (-80, 90, 30), (40, 20, 0)]
-# The shoulder_pan axis sits this far in front of the base origin, and a positive pan swings
-# the arm toward -y (so pan = atan2(-y, x - offset) points the arm at a target).
-PAN_AXIS_X_M = 0.0388
+# The shoulder_pan axis sits PAN_AXIS_X_M in front of the base origin, and a positive pan
+# swings the arm toward -y (so pan = atan2(-y, x - offset) points the arm at a target).
+SHOULDER_LIFT_FRAME = "upper_arm_link"  # sits on the shoulder_lift axis
 
 
 def fallback_pan_deg(xyz: tuple[float, float, float]) -> float:
@@ -99,6 +101,12 @@ class Kinematics:
                 name: np.array(self._k.robot.get_T_world_frame(frame)[:3, 3])
                 for name, frame in POINT_FRAMES.items()
             }
+
+    def frame_xyz(self, joints: dict[str, float], frame: str) -> np.ndarray:
+        """Position (metres, base frame) of any URDF frame at `joints`."""
+        with self._lock:
+            self._k.forward_kinematics(self._vec(joints))
+            return np.array(self._k.robot.get_T_world_frame(frame)[:3, 3])
 
     def _solve(self, start: np.ndarray, t: np.ndarray, position_only: bool):
         if position_only:  # wrist_roll stays at the start value

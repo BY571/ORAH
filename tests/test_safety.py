@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from orah.config import RobotCfg
-from orah.kinematics import Kinematics
-from orah.safety import Envelope, SafetyViolation
+from orah.kinematics import PAN_AXIS_X_M, Kinematics
+from orah.safety import Envelope, SafetyViolation, workspace_terms
 
 LIMITS = {
     "shoulder_pan": (-110.0, 110.0),
@@ -265,6 +265,8 @@ def test_recovery_bypass_regression_new_table_collision_rejected(kin):
     from orah.kinematics import urdf_joint_limits
 
     cfg = load_config(Path(__file__).parent.parent / "examples" / "config.example.yaml").robot
+    old_box = {"x": (0.10, 0.40), "y": (-0.25, 0.25), "z": (0.0, 0.30)}  # found with this box
+    cfg = RobotCfg.model_validate({**cfg.model_dump(), "workspace": old_box})
     env = Envelope(cfg, kin, {**urdf_joint_limits(), "gripper": (0.0, 100.0)})
     start = {"shoulder_pan": 56.4, "shoulder_lift": 54.6, "elbow_flex": 58.2,
              "wrist_flex": 81.3, "wrist_roll": 96.7, "gripper": 0.0}
@@ -329,3 +331,73 @@ def test_plan_ee_speed_scale_scales_tip_cap(kin):
     half = env.plan(HOME, goal, 60.0, tick_s=0.02, ee_speed_scale=0.5)
     assert len(half) == pytest.approx(2 * len(full), abs=2)
     assert max(_tip_steps(kin, HOME, half, 0.02)) <= 0.025 + 1e-9
+
+
+# ---- workspace sector around the turning axis ---------------------------------------------
+
+BOX = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "z": (-0.5, 0.5)}
+SECTOR = {"radius": (0.05, 0.45), "angle": (-60.0, 60.0), "z": (-0.5, 0.5)}
+TURNED_LEFT = {**HOME, "shoulder_pan": -70.0}  # a negative pan swings the arm to +y (left)
+
+
+def _polar(kin, j):
+    x, y, z = kin.fk(j).xyz
+    dx = x - PAN_AXIS_X_M
+    return float(np.hypot(dx, y)), float(np.degrees(np.arctan2(y, dx))), z
+
+
+def test_tip_inside_box_but_outside_sector_rejected(kin):
+    _, a, _ = _polar(kin, TURNED_LEFT)
+    assert a == pytest.approx(70.0, abs=1.0)  # 10 deg left of the sector
+    _env(kin, workspace=BOX).check_path([TURNED_LEFT])  # the box allows it
+    with pytest.raises(SafetyViolation, match="angle .* outside workspace sector") as ei:
+        _env(kin, workspace=SECTOR).check_path([HOME, TURNED_LEFT])
+    assert ei.value.waypoint_index == 1
+
+
+@pytest.mark.parametrize("edge", ["min", "max"])
+def test_sector_radius_rejected_on_both_sides(kin, edge):
+    r, _, _ = _polar(kin, HOME)
+    radius = (r + 0.01, 0.45) if edge == "min" else (0.05, r - 0.01)
+    with pytest.raises(SafetyViolation, match="radius .* outside workspace sector"):
+        _env(kin, workspace={**SECTOR, "radius": radius}).check_path([HOME])
+
+
+def test_sector_height_rejected(kin):
+    z = kin.fk(HOME).xyz[2]
+    with pytest.raises(SafetyViolation, match="z .* outside workspace sector"):
+        _env(kin, workspace={**SECTOR, "z": (z + 0.01, 0.5)}).check_path([HOME])
+
+
+def test_sector_deficits_are_metres_outside(kin):
+    r, a, _ = _polar(kin, TURNED_LEFT)
+    v, desc = _env(kin, workspace={**SECTOR, "radius": (0.05, r - 0.02)}).violation(HOME)
+    r_home = _polar(kin, HOME)[0]
+    assert v == pytest.approx((r_home - (r - 0.02)) / 0.01, abs=1e-6)
+    assert desc.startswith("gripper_tip radius")
+    v, desc = _env(kin, workspace=SECTOR).violation(TURNED_LEFT)
+    assert v == pytest.approx(r * np.radians(a - 60.0) / 0.01, abs=1e-6)  # arc length outside
+    assert desc.startswith("gripper_tip angle")
+
+
+def test_sector_angle_wraps_at_180():
+    ws = RobotCfg.model_validate({**_cfg().model_dump(),
+                                  "workspace": {**SECTOR, "angle": (170.0, 180.0)}}).workspace
+
+    def angle_deficit(deg):
+        a = np.radians(deg)
+        tip = (PAN_AXIS_X_M + 0.2 * np.cos(a), 0.2 * np.sin(a), 0.1)
+        return next(d for k, d, *_ in workspace_terms(ws, tip) if k == "angle")
+
+    assert angle_deficit(175.0) == 0.0
+    assert angle_deficit(-179.0) == pytest.approx(0.2 * np.radians(1.0))  # 1 deg past 180, not 349
+    assert angle_deficit(0.0) == pytest.approx(0.2 * np.radians(170.0))
+
+
+def test_recovery_from_outside_the_sector_back_in_allowed(kin):
+    env = _env(kin, workspace=SECTOR)
+    assert env.violation(TURNED_LEFT)[1].startswith("gripper_tip angle")
+    env.check_path(env.plan(TURNED_LEFT, HOME, 60.0), start=TURNED_LEFT)
+    with pytest.raises(SafetyViolation, match="angle"):  # turning further left makes it worse
+        env.check_path(env.plan(TURNED_LEFT, {**HOME, "shoulder_pan": -80.0}, 60.0),
+                       start=TURNED_LEFT)

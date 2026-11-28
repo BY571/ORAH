@@ -26,7 +26,7 @@ RESUME_HINT = (
 )
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 SAFETY = (
-    "Every move is safety-checked by the daemon (joint limits, table, workspace box, speed "
+    "Every move is safety-checked by the daemon (joint limits, table, workspace, speed "
     "caps) and may be rejected; a rejection is returned as text with the reason, not as an error."
 )
 MAX_CELL_TIMEOUT_S = 600  # longest explicit run_python timeout_s

@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from orah.config import OrahConfig
+from orah.config import OrahConfig, WorkspaceSector
+from orah.so101 import PAN_AXIS_X_M
 
 __all__ = ["CRITIC_PROMPT", "explore_prompt", "format_hits", "inference_prompt"]
 
@@ -17,16 +18,26 @@ CRITIC_PROMPT = (
 )
 
 
-def _robot_frame(cfg: OrahConfig) -> str:
+def _workspace(cfg: OrahConfig) -> str:
     ws = cfg.robot.workspace
+    if isinstance(ws, WorkspaceSector):
+        return (
+            "Workspace the gripper tip must stay in, a slice of a ring around the base's turning "
+            f"axis (the vertical line x = {PAN_AXIS_X_M} m, y = 0): horizontal distance from that "
+            f"axis {list(ws.radius)} m, direction atan2(y, x - {PAN_AXIS_X_M}) {list(ws.angle)} "
+            f"degrees (0 = straight ahead, positive = left), z {list(ws.z)} m."
+        )
+    return f"Workspace box the gripper tip must stay in: x {list(ws.x)}, y {list(ws.y)}, z {list(ws.z)} m."
+
+
+def _robot_frame(cfg: OrahConfig) -> str:
     return (
         "## The robot\n"
         "An SO-101 six joint arm with a parallel gripper. Units: joints in degrees, gripper "
         "0 (closed) to 100 (open), positions in metres in the robot base frame (x forward, "
         "y left, z up, origin at the base), rotations as roll/pitch/yaw radians.\n"
-        f"Workspace box the gripper tip must stay in: x {list(ws.x)}, y {list(ws.y)}, "
-        f"z {list(ws.z)} m. The table is at z = {cfg.robot.table_z} m.\n"
-        "Every move is safety checked by the daemon (joint limits, table, workspace box, speed "
+        f"{_workspace(cfg)} The table is at z = {cfg.robot.table_z} m.\n"
+        "Every move is safety checked by the daemon (joint limits, table, workspace, speed "
         "caps). A rejected move comes back as a tool result with the reason; the arm did not "
         "move, so adjust and retry. If a move comes back stopped or watchdog, the arm halted "
         "and holds: only the operator can clear that, so the run pauses until they do. Do not "

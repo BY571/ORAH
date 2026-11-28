@@ -22,10 +22,11 @@ robot:
   backend: lerobot
   port: /dev/ttyACM0                # replace with your arm's serial port
   robot_id: my_so101
-  workspace:
-    x: [0.10, 0.40]
-    y: [-0.25, 0.25]
-    z: [0.0, 0.30]
+  workspace:                        # where the gripper tip may go, around the base's turning axis
+    radius: [0.12, 0.35]            # metres, measured horizontally from the turning axis
+    angle: [-60.0, 60.0]            # degrees from straight ahead, positive = the robot's left
+    z: [0.0, 0.30]                  # metres above the table
+    # a box in the base frame also works: x: [0.10, 0.40], y: [-0.25, 0.25], z: [0.0, 0.30]
   table_z: 0.0
   table_margin: 0.01
   max_joint_speed_dps: 60.0

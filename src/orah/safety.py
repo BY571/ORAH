@@ -1,12 +1,13 @@
-"""Safety envelope: joint limits, table clearance and workspace box, checked along the path."""
+"""Safety envelope: joint limits, table clearance and the workspace (box or sector), checked
+along the path."""
 
 import itertools
 import math
 
 import numpy as np
 
-from orah.config import RobotCfg
-from orah.kinematics import ARM_JOINTS, Kinematics
+from orah.config import RobotCfg, WorkspaceSector
+from orah.kinematics import ARM_JOINTS, PAN_AXIS_X_M, Kinematics
 
 # Extra clearance above table_z + table_margin per tracked point: the elbow and wrist points
 # are joint axes, but the STS3215 housings stick out about 2 cm around them.
@@ -26,6 +27,37 @@ RECOVERY_HEAD = (
     "arm is outside the safe envelope ({desc}): ask the operator to relax the arm, move it by "
     "hand into the workspace and resume it; or call home()"
 )
+
+
+def _outside(v: float, lo: float, hi: float) -> float:
+    return max(0.0, lo - v, v - hi)
+
+
+def workspace_terms(ws, tip) -> list[tuple[str, float, str, tuple[float, float]]]:
+    """(key, metres outside (0.0 inside), what was measured, its range) per workspace term.
+
+    A box has one term per axis. A sector has radius (horizontal distance from the turning
+    axis), angle (the arc length outside the angle range, measured the short way round at the
+    tip's radius) and z.
+    """
+    x, y, z = (float(v) for v in tip)
+    if not isinstance(ws, WorkspaceSector):
+        return [(a, _outside(v, *getattr(ws, a)), f"gripper_tip {a} {v:.3f} m", getattr(ws, a))
+                for a, v in zip("xyz", (x, y, z), strict=True)]
+    dx = x - PAN_AXIS_X_M
+    r = math.hypot(dx, y)
+    a = math.degrees(math.atan2(y, dx))
+    out_deg = min(_outside(a + turn, *ws.angle) for turn in (-360.0, 0.0, 360.0))
+    return [
+        ("radius", _outside(r, *ws.radius), f"gripper_tip radius {r:.3f} m", ws.radius),
+        ("angle", r * math.radians(out_deg), f"gripper_tip angle {a:.1f} deg", ws.angle),
+        ("z", _outside(z, *ws.z), f"gripper_tip z {z:.3f} m", ws.z),
+    ]
+
+
+def _kind(ws) -> str:
+    return "sector" if isinstance(ws, WorkspaceSector) else "box"
+
 
 class SafetyViolation(Exception):
     def __init__(self, reason: str, waypoint_index: int = 0):
@@ -96,8 +128,8 @@ class Envelope:
         """Every envelope term of `wp`: normalised deficit (0.0 when satisfied) and its text.
 
         One term per joint limit, per tracked point against its table limit and per workspace
-        box axis of the tip. Degrees beyond a joint limit count /10, metres below a table
-        limit or outside the box count /0.01.
+        term of the tip (see workspace_terms). Degrees beyond a joint limit count /10, metres
+        below a table limit or outside the workspace count /0.01.
         """
         for name in ARM_JOINTS:
             if name not in wp:
@@ -118,10 +150,8 @@ class Envelope:
             limit = floor + CLEARANCE_M[name]
             d = max(0.0, (limit - float(p[2])) / DISTANCE_SCALE_M)
             out[f"table:{name}"] = (d, f"{name} z {p[2]:.4f} m < {limit:.4f} m")
-        for axis, v in zip("xyz", points["gripper_tip"], strict=True):
-            lo, hi = getattr(self.cfg.workspace, axis)
-            d = max(0.0, float(max(lo - v, v - hi)) / DISTANCE_SCALE_M)
-            out[f"box:{axis}"] = (d, f"gripper_tip {axis} {v:.3f} m outside [{lo}, {hi}]")
+        for key, d, what, (lo, hi) in workspace_terms(self.cfg.workspace, points["gripper_tip"]):
+            out[f"workspace:{key}"] = (d / DISTANCE_SCALE_M, f"{what} outside [{lo}, {hi}]")
         return out
 
     def violation(self, wp: dict[str, float]) -> tuple[float, str]:
@@ -175,7 +205,7 @@ class Envelope:
 
     def _check_strict(self, waypoints: list[dict[str, float]]) -> None:
         floor = self.cfg.table_z + self.cfg.table_margin
-        box = self.cfg.workspace
+        ws, kind = self.cfg.workspace, _kind(self.cfg.workspace)
         for i, wp in enumerate(waypoints):
             for name in ARM_JOINTS:
                 if name not in wp:
@@ -191,9 +221,6 @@ class Envelope:
                     raise SafetyViolation(
                         f"{name} at z={p[2]:.3f} m is below the table limit {limit:.3f} m", i
                     )
-            for axis, v in zip("xyz", points["gripper_tip"], strict=True):
-                lo, hi = getattr(box, axis)
-                if not lo <= v <= hi:
-                    raise SafetyViolation(
-                        f"gripper_tip {axis}={v:.3f} m outside workspace box [{lo}, {hi}]", i
-                    )
+            for _, d, what, (lo, hi) in workspace_terms(ws, points["gripper_tip"]):
+                if d > 0:
+                    raise SafetyViolation(f"{what} outside workspace {kind} [{lo}, {hi}]", i)
