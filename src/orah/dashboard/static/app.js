@@ -78,7 +78,7 @@ function toBottom() {
 }
 function setFollow(on) {
   follow = on;
-  $("follow").hidden = on;
+  $("follow").hidden = on || !$("log-view").hidden;
   if (on) toBottom();
 }
 
@@ -156,6 +156,7 @@ function clearTimeline() {
   const tl = timeline();
   tl.innerHTML = "";
   tl.appendChild(el("li", "empty", "Start a run to follow the agent here."));
+  $("log-count").textContent = "";
   const box = $("chat");
   box.innerHTML = "";
   box.appendChild(el("p", "empty", "What the agent thinks and says appears here."));
@@ -167,6 +168,7 @@ function addStep(kind, tag, cls) {
   const empty = tl.querySelector(".empty");
   if (empty) empty.remove();
   run.step += 1;
+  $("log-count").textContent = String(run.step);
   const li = el("li", "step " + (cls || ""));
   li.dataset.kind = kind;
   li.appendChild(el("span", "num", String(run.step).padStart(2, "0")));
@@ -866,6 +868,18 @@ $("chat").addEventListener("scroll", () => {
   if (atBottom !== follow) setFollow(atBottom);
 });
 $("follow").onclick = () => setFollow(true);
+
+// tabs: the conversation and the event log share the big panel
+function showTab(name) {
+  const log = name === "log";
+  $("chat").hidden = log; $("log-view").hidden = !log;
+  $("tab-chat").classList.toggle("on", !log); $("tab-log").classList.toggle("on", log);
+  if (log) $("follow").hidden = true; else { $("follow").hidden = follow; toBottom(); }
+  try { localStorage.setItem("orah-tab", name); } catch (err) { /* ignore */ }
+}
+$("tab-chat").onclick = () => showTab("chat");
+$("tab-log").onclick = () => showTab("log");
+try { showTab(localStorage.getItem("orah-tab") === "log" ? "log" : "chat"); } catch (err) { showTab("chat"); }
 // remember whether the history is open
 try { $("history-panel").open = localStorage.getItem("orah-history-open") === "1"; } catch (err) { /* ignore */ }
 $("history-panel").addEventListener("toggle", () => {

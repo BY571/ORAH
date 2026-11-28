@@ -70,12 +70,6 @@
       <a id="trace" class="ghost trace off" download>Save reasoning trace (.md)</a>
     </section>
 
-    <details class="panel log">
-      <summary class="ph">event log</summary>
-      <ol class="timeline" id="timeline">
-        <li class="empty">Start a run to follow the agent here.</li>
-      </ol>
-    </details>
 
     <details class="panel history" id="history-panel">
       <summary class="ph">history</summary>
@@ -96,8 +90,16 @@
   </aside>
 
   <section class="panel chat-panel" id="chat-panel">
-    <h2 class="ph">conversation <span class="live-dot" id="live-dot"></span></h2>
-    <div class="chat" id="chat"><p class="empty">The conversation with the agent appears here when a run starts.</p></div>
+    <div class="tabs" role="tablist">
+      <button class="tab on" id="tab-chat" type="button" role="tab">conversation <span class="live-dot" id="live-dot"></span></button>
+      <button class="tab" id="tab-log" type="button" role="tab">event log <span class="count" id="log-count"></span></button>
+    </div>
+    <div class="chat view" id="chat"><p class="empty">The conversation with the agent appears here when a run starts.</p></div>
+    <div class="view log-view" id="log-view" hidden>
+      <ol class="timeline" id="timeline">
+        <li class="empty">Start a run to follow the agent here.</li>
+      </ol>
+    </div>
     <button id="follow" class="follow primary" type="button" hidden>↓ follow live</button>
   </section>
 

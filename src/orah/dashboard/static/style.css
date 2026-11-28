@@ -233,9 +233,9 @@ td.res-solved { color: var(--accent); font-weight: 700; }
   .chat-panel { height: auto; min-height: 0; }
   .m { padding-top: 10px; padding-bottom: 10px; }
 }
-.col-left::-webkit-scrollbar, .chat::-webkit-scrollbar, .log .timeline::-webkit-scrollbar { width: 6px; }
-.col-left::-webkit-scrollbar-thumb, .chat::-webkit-scrollbar-thumb, .log .timeline::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
-.col-left, .chat, .log .timeline { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.col-left::-webkit-scrollbar, .chat::-webkit-scrollbar, .log-view::-webkit-scrollbar { width: 6px; }
+.col-left::-webkit-scrollbar-thumb, .chat::-webkit-scrollbar-thumb, .log-view::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+.col-left, .chat, .log-view { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .stats { flex-wrap: nowrap; }
 .m { padding-right: 16px; margin-right: 16px; flex: none; }
 .m .v { font-size: 18px; }
@@ -255,3 +255,16 @@ a.trace { color: var(--ink); } a.trace:hover { color: var(--accent); }
 .history summary::before, .log summary::before { content: "▸"; color: var(--faint); }
 .history[open] summary::before, .log[open] summary::before { content: "▾"; }
 .history[open] summary { margin-bottom: 10px; }
+
+/* conversation and event log share the main panel */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -2px 0 10px; }
+.tab { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 4px 10px 8px; cursor: pointer;
+  font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.tab:hover { color: var(--ink); }
+.tab.on { color: var(--ink); border-bottom-color: var(--accent); }
+.tab .count { color: var(--faint); letter-spacing: 0; }
+.view[hidden] { display: none; }
+.log-view { flex: 1; overflow-y: auto; min-height: 0; padding-right: 4px; }
+.log-view .timeline { max-height: none; }
+.log-view .step { grid-template-columns: 30px 72px 1fr; }
+.log-view .thumbs img { height: 110px; }
