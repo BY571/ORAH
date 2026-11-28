@@ -866,6 +866,11 @@ $("chat").addEventListener("scroll", () => {
   if (atBottom !== follow) setFollow(atBottom);
 });
 $("follow").onclick = () => setFollow(true);
+// remember whether the history is open
+try { $("history-panel").open = localStorage.getItem("orah-history-open") === "1"; } catch (err) { /* ignore */ }
+$("history-panel").addEventListener("toggle", () => {
+  try { localStorage.setItem("orah-history-open", $("history-panel").open ? "1" : "0"); } catch (err) { /* ignore */ }
+});
 connect();
 fetch("/api/info").then((r) => r.json()).then((i) => {
   $("x-model").textContent = i.model

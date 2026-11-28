@@ -250,3 +250,8 @@ a.trace { color: var(--ink); } a.trace:hover { color: var(--accent); }
 .custom-row input[type=color] { width: 34px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: none; cursor: pointer; }
 .msg.live .who { color: var(--accent); }
 .msg.live .who::after { content: ""; }
+.history summary, .log summary { cursor: pointer; list-style: none; margin: 0; }
+.history summary::-webkit-details-marker, .log summary::-webkit-details-marker { display: none; }
+.history summary::before, .log summary::before { content: "▸"; color: var(--faint); }
+.history[open] summary::before, .log[open] summary::before { content: "▾"; }
+.history[open] summary { margin-bottom: 10px; }
