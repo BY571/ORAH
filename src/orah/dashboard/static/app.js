@@ -63,7 +63,7 @@ function timeline() { return $("timeline"); }
 
 // the agent's thinking and words, newest at the bottom, kept scrolled to the end
 const CHAT_WHO = { think: "agent thinks", say: "agent says", system: "system prompt",
-  user: "prompt to agent", call: "agent calls", result: "result" };
+  user: "prompt to agent", operator: "you", call: "agent calls", result: "result" };
 
 // follow mode: the conversation stays pinned to the newest entry until the operator scrolls
 // up; scrolling back down (or the "follow" button) pins it again
@@ -346,6 +346,7 @@ function setPhase(phase) {
   $("end").disabled = !run.task || run.closed || run.ending;
   $("start").disabled = !!run.task && !run.closed;
   const on = !!run.task && !run.closed;
+  $("say").disabled = !on; $("say-send").disabled = !on;
   const tr = $("trace");
   tr.classList.toggle("off", !run.runId);
   if (run.runId) tr.href = `/api/trace/${encodeURIComponent(run.runId)}`;
@@ -513,7 +514,7 @@ function handle(ev) {
       break;
     case "thinking": chat("think", d.text); break;
     case "model_wait": if (!run.closed) startWaiting(ev.t); break;
-    case "prompt": chat(d.role === "system" ? "system" : "user", d.text, d.role === "system"); break;
+    case "prompt": chat(d.role === "system" ? "system" : d.role === "operator" ? "operator" : "user", d.text, d.role === "system"); break;
     case "assistant_text": {
       chat("say", d.text);
       const body = addStep("say", "say");
@@ -877,6 +878,13 @@ function showTab(name) {
   if (log) $("follow").hidden = true; else { $("follow").hidden = follow; toBottom(); }
   try { localStorage.setItem("orah-tab", name); } catch (err) { /* ignore */ }
 }
+$("say-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("say").value.trim();
+  if (!text) return;
+  const ok = await post("/api/say", { text }, "sent: the agent reads it at its next turn");
+  if (ok) $("say").value = "";
+};
 $("tab-chat").onclick = () => showTab("chat");
 $("tab-log").onclick = () => showTab("log");
 try { showTab(localStorage.getItem("orah-tab") === "log" ? "log" : "chat"); } catch (err) { showTab("chat"); }

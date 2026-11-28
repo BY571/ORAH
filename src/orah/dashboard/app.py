@@ -155,6 +155,10 @@ class DashboardGate:
             self._cv.notify_all()
 
 
+class SayBody(BaseModel):
+    text: str
+
+
 class RunBody(BaseModel):
     task: str
     judge: str = "human"
@@ -617,6 +621,19 @@ def create_dashboard(
             raise HTTPException(409, "the arm is stopped, press Resume first")
         desk.answer("operator", "continue", body.seq)
         return {"ok": True}
+
+    @app.post("/api/say")
+    def say(body: SayBody) -> dict:
+        """Send the agent a message; it reads it at its next model turn."""
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "empty message")
+        with desk.lock:
+            engine = desk.engine if desk.info.get("running") else None
+        if engine is None or not hasattr(engine, "say"):
+            raise HTTPException(409, "no run in progress")
+        engine.say(text[:4000])
+        return {"queued": True}
 
     @app.post("/api/end")
     def end() -> dict:

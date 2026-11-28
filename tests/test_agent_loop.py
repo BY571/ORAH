@@ -371,3 +371,19 @@ def test_live_deltas_are_emitted_while_the_model_writes(tmp_path, monkeypatch):
     loop.step_until({"finish"})
     live = [d["text"] for k, d in events if k == "live_delta"]
     assert "".join(live) == "thinking about the cube"
+
+
+def test_operator_message_reaches_the_model_at_the_next_turn(tmp_path):
+    events: list = []
+    inbox = [["look left first"]]
+    model = ScriptedModel([say("", ("observe", {})), say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", []), make_tool("finish", [])],
+                     tmp_path / "t.jsonl", on_event=lambda k, d: events.append((k, d)),
+                     inbox=lambda: inbox.pop() if inbox else [])
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    users = [m.text for m in loop.messages if m.role == "user"]
+    assert users == ["go", "[message from the operator] look left first"]
+    # it sits after the user prompt and before the first model turn's reply
+    assert loop.messages[2].role == "assistant"
+    assert ("prompt", {"role": "operator", "text": "look left first"}) in events

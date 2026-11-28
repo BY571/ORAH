@@ -1006,3 +1006,29 @@ def test_live_deltas_go_to_the_side_channel_not_the_event_log(tmp_path):
     assert desk.live == {"kind": "reasoning", "text": "abcdef"} and not desk.events
     desk.on_event(Event(0.0, "explore", "thinking", {"text": "abcdef"}))
     assert desk.live is None and [e["kind"] for e in desk.events] == ["thinking"]
+
+
+def test_say_queues_a_message_for_the_running_engine(tmp_path):
+    from orah.dashboard.app import create_dashboard
+
+    def script(e):
+        e.out["o"] = e.pause("waiting")
+
+    engines = []
+
+    def factory(gate, on_event, judge):
+        eng = ScriptedEngine(gate, on_event, judge, script)
+        eng.said = []
+        eng.say = eng.said.append
+        engines.append(eng)
+        return eng
+
+    app = create_dashboard(daemon_config(), factory, operator=FakeOperator(),
+                           runs_dir=tmp_path / "runs", port=8766)
+    with TestClient(app, base_url=BASE) as client:
+        assert client.post("/api/say", json={"text": "hi"}, headers=OWN).status_code == 409
+        client.post("/api/runs", json={"task": "a"}, headers=OWN)
+        wait_for(lambda: engines and engines[0].gate.waiting == "operator")
+        assert client.post("/api/say", json={"text": "  "}, headers=OWN).status_code == 400
+        assert client.post("/api/say", json={"text": "use the wrist camera"}, headers=OWN).status_code == 200
+        assert engines[0].said == ["use the wrist camera"]

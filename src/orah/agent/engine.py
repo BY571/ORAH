@@ -288,10 +288,29 @@ class RunEngine:
         self._post = post_event
         self._own_post: _DaemonEvents | None = None
         self._cancel = threading.Event()
+        self._inbox: list[tuple[str, str]] = []  # (phase written in, text)
+        self._inbox_lock = threading.Lock()
         self.run_id: str | None = None
         self.phase = "idle"
 
     # ---- public --------------------------------------------------------------------------
+
+    def say(self, text: str) -> None:
+        """An operator message for the agent, from another thread. It is read at the next
+        model turn of the same kind of phase it was written in: a hint written while the agent
+        explores (or waits for you) never leaks into a clean inference attempt. Messages read
+        during inference are counted, since that attempt had help."""
+        with self._inbox_lock:
+            self._inbox.append(("inference" if self.phase == "inference" else "explore", text))
+
+    def _take_inbox(self) -> list[str]:
+        phase = "inference" if self.phase == "inference" else "explore"
+        with self._inbox_lock:
+            notes = [t for p, t in self._inbox if p == phase]
+            self._inbox = [(p, t) for p, t in self._inbox if p != phase]
+        if notes:
+            self.operator_messages[phase] += len(notes)
+        return notes
 
     def cancel(self, halt: Callable[[], Any] | None = None) -> None:
         """Operator end from another thread: halt now, then end at the next step boundary.
@@ -333,6 +352,7 @@ class RunEngine:
         # tokens per phase: explore (incl. its segments) and inference (all attempts)
         self.tokens = {"explore": {"input": 0, "output": 0},
                        "inference": {"input": 0, "output": 0}}
+        self.operator_messages = {"explore": 0, "inference": 0}
         self._cells: list[str] | None = None  # run_python code of the current inference attempt
         self._ended = False
         self.run_id = self.robot.start_run(task, agent=self.agent_name)
@@ -529,6 +549,8 @@ class RunEngine:
             "attempts": [{"inference_s": a.inference_s, "solved": a.verdict.get("solved")}
                          for a in self.attempts],
             "tokens": {p: dict(v) for p, v in self.tokens.items()},
+            # operator hints the agent read; any during inference means the attempt had help
+            "operator_messages": dict(getattr(self, "operator_messages", {})),
         }
 
     def _final_verdict(self, solved: bool | None, note: str) -> dict:
@@ -578,7 +600,8 @@ class RunEngine:
     def _loop(self, tools: list[Tool], transcript: str, system: str) -> AgentLoop:
         return AgentLoop(self.model, tools, self.folder / transcript, self.max_steps,
                          self.max_images, self._loop_event, system=system,
-                         should_stop=self._cancel.is_set, halt_check=self._halt_check)
+                         should_stop=self._cancel.is_set, halt_check=self._halt_check,
+                         inbox=self._take_inbox)
 
     def _wrap(self, tool: Tool) -> Tool:
         if tool.name != "run_python":

@@ -506,7 +506,15 @@ def test_timing_written_to_meta(live_daemon, tmp_path):
               say("", ("request_inference", {"plan": "p"})), say("", ("finish", {"summary": "x"}))]
     for m in script:
         m.usage = {"input": 10, "output": 1}
-    model = ScriptedModel(script, on_call=lambda: setattr(clock, "t", clock.t + 1.5))
+    calls = [0]
+
+    def tick():  # the operator writes in explore (call 1) and during an attempt (call 2)
+        calls[0] += 1
+        clock.t += 1.5
+        if calls[0] in (1, 2):
+            eng.say(f"hint {calls[0]}")
+
+    model = ScriptedModel(script, on_call=tick)
     gate = Gate(clock, accept=[("accept", None), ("accept", None)], verdicts=[FAILED, SOLVED])
     cams = FakeCams()
     eng = RunEngine(cfg, model, None, lambda rid: build_tools(
@@ -523,6 +531,12 @@ def test_timing_written_to_meta(live_daemon, tmp_path):
     # explore: 2 model calls before each request; inference: 1 call per attempt
     assert timing["tokens"] == {"explore": {"input": 20, "output": 2},
                                 "inference": {"input": 20, "output": 2}}
+    # the explore hint waits for the next explore segment, never the attempt it preceded
+    assert timing["operator_messages"] == {"explore": 1, "inference": 1}
+    texts = [json.loads(line) for line in (runs_dir / res.run_id / "events.jsonl").read_text().splitlines()]
+    delivered = [(e["payload"].get("phase"), e["payload"]["text"]) for e in texts
+                 if e["kind"] == "client.engine.prompt" and e["payload"].get("role") == "operator"]
+    assert delivered == [("explore", "hint 1"), ("inference", "hint 2")]
     # engine events reach the run's event log, readable as client.engine.<kind>
     kinds = [json.loads(line)["kind"]
              for line in (runs_dir / res.run_id / "events.jsonl").read_text().splitlines()]

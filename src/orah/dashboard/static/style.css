@@ -268,3 +268,13 @@ a.trace { color: var(--ink); } a.trace:hover { color: var(--accent); }
 .log-view .timeline { max-height: none; }
 .log-view .step { grid-template-columns: 30px 72px 1fr; }
 .log-view .thumbs img { height: 110px; }
+
+/* message the agent */
+.say-bar { display: flex; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.say-bar input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; font-family: var(--mono); font-size: 12.5px; }
+.say-bar input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+.say-bar input:disabled { opacity: 0.5; }
+.msg.operator { align-self: flex-end; }
+.msg.operator .who { text-align: right; color: var(--accent); }
+.msg.operator p { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 10px 2px 10px 10px; padding: 8px 12px; }
+.follow { bottom: 70px; }

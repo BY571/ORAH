@@ -112,6 +112,7 @@ class AgentLoop:
         system: str | None = None,
         should_stop: Callable[[], bool] | None = None,
         halt_check: Callable[[str, ToolResult], str | None] | None = None,
+        inbox: Callable[[], list[str]] | None = None,
     ):
         self.model = model
         self.tools = list(tools)
@@ -124,6 +125,7 @@ class AgentLoop:
         self.on_event = on_event
         self.should_stop = should_stop
         self.halt_check = halt_check
+        self.inbox = inbox  # operator messages waiting for the next model turn
         self.messages: list[Message] = []
         self.step = 0  # model turns so far, across step_until calls (labels frames)
         self._pending: tuple[str, list[str]] | None = None  # (call id, skipped call ids)
@@ -171,6 +173,10 @@ class AgentLoop:
                 return LoopOutcome("interrupted", steps=steps)
             if steps >= self.max_steps:
                 return LoopOutcome("max_steps", steps=steps)
+            for note in (self.inbox() if self.inbox else []):
+                # between turns every tool call has its result, so a user message fits here
+                self._add(Message(role="user", text=f"[message from the operator] {note}"))
+                self._emit("prompt", {"role": "operator", "text": note[:20000]})
             try:
                 self._emit("model_wait", {"step": self.step + 1})
                 if hasattr(self.model, "on_delta"):
