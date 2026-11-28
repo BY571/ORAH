@@ -761,11 +761,11 @@ renderTimers();
 setInterval(renderTimers, 100);
 // ---- color themes (remembered per browser) -------------------------------------------------
 const THEMES = [
+  ["mono", "Mono", "#0e0e0e", "#ffffff"],
   ["console", "Console", "#0d1117", "#39c5cf"],
   ["amber", "Amber", "#12100c", "#f0a83a"],
   ["mint", "Mint", "#0b1210", "#4ade80"],
   ["violet", "Violet", "#0f0d16", "#a78bfa"],
-  ["mono", "Mono", "#0e0e0e", "#ffffff"],
   ["light", "Light", "#f5f7fa", "#0e8f99"],
 ];
 function applyTheme(name) {
@@ -785,9 +785,9 @@ function applyTheme(name) {
     b.onclick = () => applyTheme(id);
     box.appendChild(b);
   }
-  let saved = "console";
-  try { saved = localStorage.getItem("orah-theme") || "console"; } catch (err) { /* ignore */ }
-  applyTheme(THEMES.some((t) => t[0] === saved) ? saved : "console");
+  let saved = "mono";
+  try { saved = localStorage.getItem("orah-theme") || "mono"; } catch (err) { /* ignore */ }
+  applyTheme(THEMES.some((t) => t[0] === saved) ? saved : "mono");
   $("gear").onclick = (e) => { e.stopPropagation(); $("settings").hidden = !$("settings").hidden; };
   document.addEventListener("click", (e) => {
     if (!$("settings").hidden && !$("settings").contains(e.target)) $("settings").hidden = true;
