@@ -759,6 +759,41 @@ run = freshRun(); renderTech();
 setPhase("idle");
 renderTimers();
 setInterval(renderTimers, 100);
+// ---- color themes (remembered per browser) -------------------------------------------------
+const THEMES = [
+  ["console", "Console", "#0d1117", "#39c5cf"],
+  ["amber", "Amber", "#12100c", "#f0a83a"],
+  ["mint", "Mint", "#0b1210", "#4ade80"],
+  ["violet", "Violet", "#0f0d16", "#a78bfa"],
+  ["mono", "Mono", "#0e0e0e", "#ffffff"],
+  ["light", "Light", "#f5f7fa", "#0e8f99"],
+];
+function applyTheme(name) {
+  if (name === "console") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = name;
+  try { localStorage.setItem("orah-theme", name); } catch (err) { /* private window: not remembered */ }
+  document.querySelectorAll(".theme-opt").forEach((b) => b.classList.toggle("on", b.dataset.theme === name));
+}
+(function setupThemes() {
+  const box = $("themes");
+  for (const [id, label, bg, accent] of THEMES) {
+    const b = el("button", "theme-opt");
+    b.type = "button"; b.dataset.theme = id;
+    const sw = el("span", "swatch");
+    sw.style.background = `linear-gradient(90deg, ${bg} 55%, ${accent} 55%)`;
+    b.append(sw, el("span", "", label));
+    b.onclick = () => applyTheme(id);
+    box.appendChild(b);
+  }
+  let saved = "console";
+  try { saved = localStorage.getItem("orah-theme") || "console"; } catch (err) { /* ignore */ }
+  applyTheme(THEMES.some((t) => t[0] === saved) ? saved : "console");
+  $("gear").onclick = (e) => { e.stopPropagation(); $("settings").hidden = !$("settings").hidden; };
+  document.addEventListener("click", (e) => {
+    if (!$("settings").hidden && !$("settings").contains(e.target)) $("settings").hidden = true;
+  });
+})();
+
 loadHistory();
 loadLibrary();
 $("chat").addEventListener("scroll", () => {
