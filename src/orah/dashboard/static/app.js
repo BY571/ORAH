@@ -65,6 +65,23 @@ function timeline() { return $("timeline"); }
 const CHAT_WHO = { think: "agent thinks", say: "agent says", system: "system prompt",
   user: "prompt to agent", call: "agent calls", result: "result" };
 
+// follow mode: the conversation stays pinned to the newest entry until the operator scrolls
+// up; scrolling back down (or the "follow" button) pins it again
+let follow = true;
+let autoScrolling = false;
+function toBottom() {
+  if (!follow) return;
+  const box = $("chat");
+  autoScrolling = true;
+  box.scrollTop = box.scrollHeight;
+  requestAnimationFrame(() => { autoScrolling = false; });
+}
+function setFollow(on) {
+  follow = on;
+  $("follow").hidden = on;
+  if (on) toBottom();
+}
+
 let waitTimer = null;
 function stopWaiting() {
   clearInterval(waitTimer); waitTimer = null;
@@ -86,7 +103,7 @@ function startWaiting(t0) {
   dots.appendChild(secs);
   msg.appendChild(dots);
   box.appendChild(msg);
-  box.scrollTop = box.scrollHeight;
+  toBottom();
   const start = t0 && Math.abs(Date.now() / 1000 - t0) < 600 ? t0 : Date.now() / 1000;
   waitTimer = setInterval(() => { secs.textContent = `${(Date.now() / 1000 - start).toFixed(1)} s`; }, 100);
 }
@@ -96,7 +113,6 @@ function chat(kind, text, folded) {
   const box = $("chat");
   const empty = box.querySelector(".empty");
   if (empty) empty.remove();
-  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const msg = el("div", "msg " + kind);
   const body = String(text || "").trim();
   if (folded) {  // long text (system prompt, code, results): one line, click to open
@@ -110,7 +126,7 @@ function chat(kind, text, folded) {
   }
   box.appendChild(msg);
   while (box.children.length > 400) box.firstChild.remove();
-  if (stick) box.scrollTop = box.scrollHeight;
+  toBottom();
   return msg;
 }
 
@@ -121,6 +137,7 @@ function clearTimeline() {
   const box = $("chat");
   box.innerHTML = "";
   box.appendChild(el("p", "empty", "What the agent thinks and says appears here."));
+  follow = true; $("follow").hidden = true;
 }
 
 function addStep(kind, tag, cls) {
@@ -249,7 +266,12 @@ function thumbs(images) {
 
 function onToolResult(d) {
   const m = chat("result", `${d.name}: ${d.text || ""}`, (d.text || "").length > 160);
-  if ((d.images || []).length && run.runId) m.appendChild(thumbs(d.images));
+  if ((d.images || []).length && run.runId) {
+    const t = thumbs(d.images);
+    t.querySelectorAll("img").forEach((img) => { img.loading = "eager"; img.addEventListener("load", toBottom); });
+    m.appendChild(t);
+    toBottom();
+  }
   if (/^save_/.test(d.name)) loadLibrary();
   run.images += (d.images || []).length;
   renderTech();
@@ -738,6 +760,13 @@ renderTimers();
 setInterval(renderTimers, 100);
 loadHistory();
 loadLibrary();
+$("chat").addEventListener("scroll", () => {
+  if (autoScrolling) return;
+  const box = $("chat");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  if (atBottom !== follow) setFollow(atBottom);
+});
+$("follow").onclick = () => setFollow(true);
 connect();
 fetch("/api/info").then((r) => r.json()).then((i) => {
   $("x-model").textContent = i.model

@@ -207,3 +207,7 @@ td.res-solved { color: var(--accent); font-weight: 700; }
 .trace-link { color: var(--accent); font-size: 11px; }
 .msg details summary.label { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .history-pick select { max-width: 200px; }
+.chat-panel { position: relative; }
+.follow { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); box-shadow: 0 4px 16px rgba(0,0,0,0.4); }
+.follow[hidden] { display: none; }
+.m.tools-m { flex: 1 1 260px; min-width: 260px; }
