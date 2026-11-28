@@ -67,6 +67,23 @@ def _err(exc: Exception) -> str:
     return _short(f"{type(exc).__name__}: {exc}", 200)
 
 
+def _number(v: Any) -> float | None:
+    """2, 2.0 and "2" are all the number 2 (some servers send integer arguments as strings)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int | float):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+SLOW_S = 60.0  # a check slower than this gets a hint about long thinking
+
+
 def _timed(name: str, fn: Callable[[], tuple[bool, str]]) -> Result:
     t0 = time.monotonic()
     try:
@@ -110,7 +127,7 @@ def run_checks(name: str, cfg: AgentCfg, http_client: Any = None) -> list[Result
             return False, (f"no tool call (replied {_short(out.text)!r}); the server needs tool "
                            "calling turned on, see recipes/README.md")
         call: ToolCall = out.tool_calls[0]
-        if call.name != "add" or call.args.get("a") != 2 or call.args.get("b") != 3:
+        if call.name != "add" or _number(call.args.get("a")) != 2 or _number(call.args.get("b")) != 3:
             return False, f"wrong call {call.name}({call.args})"
         result = Message(role="tool", text="5", tool_call_id=call.id)
         final = model.complete(ask + [out, result], [tool])
@@ -136,8 +153,14 @@ def run_checks(name: str, cfg: AgentCfg, http_client: Any = None) -> list[Result
 
 
 def format_results(results: Iterable[Result]) -> str:
+    results = list(results)
     lines = []
     for r in results:
         ms = "" if r.latency_s is None else f"{r.latency_s * 1000:.0f} ms"
         lines.append(f"{'ok' if r.ok else 'FAIL':<5} {r.name:<7} {ms:>9}  {r.detail}")
+    slow = [r.name for r in results if r.latency_s is not None and r.latency_s > SLOW_S]
+    if slow:
+        lines.append(f"hint: {', '.join(slow)} took over {SLOW_S:.0f} s, likely long thinking. Set "
+                     "extra_body: {thinking_budget: 4096} and max_tokens: 8192 for this agent "
+                     "(see recipes/dgx-spark-qwen3.8-flash-next.md)")
     return "\n".join(lines)

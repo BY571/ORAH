@@ -193,3 +193,21 @@ def test_missing_key_is_one_failed_line(monkeypatch):
     cfg = AgentCfg(kind="api", provider="anthropic", model="claude-x", key_env="K")
     results = model_check.run_checks("claude", cfg)
     assert len(results) == 1 and not results[0].ok and "K" in results[0].detail
+
+
+@pytest.mark.parametrize("args", [{"a": "2", "b": "3"}, {"a": 2.0, "b": " 3 "}, {"a": "2", "b": 3}])
+def test_tool_arguments_as_strings_or_floats_pass(args):
+    assert _run(FakeOpenAI(args=args))["tools"].ok
+
+
+@pytest.mark.parametrize("args", [{"a": "two", "b": 3}, {"a": True, "b": 3}, {"a": 2}])
+def test_tool_arguments_that_are_not_the_numbers_fail(args):
+    assert not _run(FakeOpenAI(args=args))["tools"].ok
+
+
+def test_a_slow_check_prints_a_thinking_hint():
+    fast = [model_check.Result("chat", True, "replied 'pong'", 59.0)]
+    assert "thinking_budget" not in model_check.format_results(fast)
+    slow = fast + [model_check.Result("tools", True, "ok", 61.0)]
+    out = model_check.format_results(slow)
+    assert "tools" in out.splitlines()[-1] and "thinking_budget" in out and "max_tokens" in out
