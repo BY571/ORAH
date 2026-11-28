@@ -124,6 +124,9 @@ def _server_message(exc: openai.APIStatusError) -> str:
 class OpenAICompatModel:
     def __init__(self, cfg: AgentCfg, http_client: Any = None, name: str | None = None) -> None:
         self.cfg = cfg
+        # on_delta(kind, text): set by the agent loop to show reasoning and words as they
+        # arrive; with it set, requests stream and are assembled here into the same Message
+        self.on_delta: Any = None
         self.name = name or cfg.model
         key = read_api_key(cfg)
         # retries are done here (once, on connection errors, 429 and 5xx), not by the SDK
@@ -149,6 +152,12 @@ class OpenAICompatModel:
         except (openai.APIConnectionError, openai.InternalServerError):
             return self.client.chat.completions.create(**kwargs)
 
+    def _create_maybe_streamed(self, kwargs: dict[str, Any]) -> Any:
+        if self.on_delta is None:
+            return self._create(kwargs)
+        stream = self._create(dict(kwargs, stream=True, stream_options={"include_usage": True}))
+        return _assemble(stream, self.on_delta)
+
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:
         kwargs: dict[str, Any] = {"model": self.cfg.model, "messages": _to_openai(messages)}
         if tools:
@@ -160,7 +169,7 @@ class OpenAICompatModel:
         if self.cfg.extra_body:
             kwargs["extra_body"] = self.cfg.extra_body
         try:
-            resp = self._create(kwargs)
+            resp = self._create_maybe_streamed(kwargs)
         except openai.APIStatusError as exc:
             if exc.status_code not in (400, 422):
                 raise
@@ -175,7 +184,7 @@ class OpenAICompatModel:
             # one retry without thinking
             retry = dict(kwargs, extra_body=_merge(self.cfg.extra_body, _NO_THINKING))
             first = out.usage
-            out = _parse(self._create(retry))
+            out = _parse(self._create_maybe_streamed(retry))
             out.usage = _add_usage(first, out.usage)
         return out
 
@@ -200,6 +209,52 @@ def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
 def _empty_turn(resp: Any, out: Message) -> bool:
     return (resp.choices[0].finish_reason in ("stop", "length")
             and not out.text.strip() and not out.tool_calls)
+
+
+def _assemble(stream: Any, on_delta: Any) -> Any:
+    """Read a streamed chat completion, passing reasoning and text pieces to `on_delta`, and
+    return an object shaped like a non-streamed response (for `_parse`)."""
+    from types import SimpleNamespace as NS
+
+    text: list[str] = []
+    reasoning: list[str] = []
+    calls: dict[int, dict] = {}
+    finish, usage = None, None
+    for chunk in stream:
+        if getattr(chunk, "usage", None) is not None:
+            usage = chunk.usage
+        for choice in chunk.choices or []:
+            d = choice.delta
+            r = getattr(d, "reasoning_content", None) or getattr(d, "reasoning", None)
+            if not r and getattr(d, "model_extra", None):
+                r = d.model_extra.get("reasoning_content") or d.model_extra.get("reasoning")
+            if isinstance(r, str) and r:
+                reasoning.append(r)
+                _safe(on_delta, "reasoning", r)
+            if d.content:
+                text.append(d.content)
+                _safe(on_delta, "text", d.content)
+            for tc in d.tool_calls or []:
+                slot = calls.setdefault(tc.index, {"id": None, "name": "", "args": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function is not None:
+                    slot["name"] += tc.function.name or ""
+                    slot["args"] += tc.function.arguments or ""
+            if choice.finish_reason:
+                finish = choice.finish_reason
+    tool_calls = [NS(id=c["id"] or f"call_{i}", function=NS(name=c["name"], arguments=c["args"]))
+                  for i, c in sorted(calls.items())]
+    msg = NS(content="".join(text), tool_calls=tool_calls or None,
+             reasoning_content="".join(reasoning) or None)
+    return NS(choices=[NS(message=msg, finish_reason=finish)], usage=usage)
+
+
+def _safe(fn: Any, kind: str, piece: str) -> None:
+    try:
+        fn(kind, piece)
+    except Exception:  # noqa: BLE001, S110 - a display hook never breaks the model call
+        pass
 
 
 def _parse(resp: Any) -> Message:

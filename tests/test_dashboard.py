@@ -994,3 +994,15 @@ def test_trace_download_and_library_count(tmp_path):
         assert client.get("/api/trace/nope").status_code == 404
         assert client.get("/api/trace/..%2Fx").status_code == 404
         assert client.get("/api/library").json() == {"skills": 0, "notes": 1}
+
+
+def test_live_deltas_go_to_the_side_channel_not_the_event_log(tmp_path):
+    from orah.agent.engine import Event
+    from orah.dashboard.app import _Desk
+
+    desk = _Desk(lambda *a: None, FakeOperator(), 100, 1.0)
+    desk.on_event(Event(0.0, "explore", "live_delta", {"kind": "reasoning", "text": "abc"}))
+    desk.on_event(Event(0.0, "explore", "live_delta", {"kind": "reasoning", "text": "def"}))
+    assert desk.live == {"kind": "reasoning", "text": "abcdef"} and not desk.events
+    desk.on_event(Event(0.0, "explore", "thinking", {"text": "abcdef"}))
+    assert desk.live is None and [e["kind"] for e in desk.events] == ["thinking"]

@@ -76,8 +76,12 @@ def encode_frame(rgb: np.ndarray, max_side: int = MAX_SIDE) -> bytes:
     return buf.tobytes()
 
 
+LIVE_EVERY_S = 0.25  # live reasoning updates to the dashboard, at most this often
+LIVE_CAP = 40000  # characters of reasoning and text shown per turn
+
+
 def _short(v: Any, key: str = "") -> Any:
-    limit = 2000 if key in ("code", "text") else 300
+    limit = LIVE_CAP if key in ("code", "text") else 300
     if isinstance(v, str):
         return v if len(v) <= limit else v[:limit] + f"... ({len(v)} chars)"
     if isinstance(v, dict):
@@ -129,6 +133,24 @@ class AgentLoop:
             self._add(Message(role="system", text=system))
             self._emit("prompt", {"role": "system", "text": system[:20000]})
 
+    def _live_delta(self):
+        """A model `on_delta` hook: reasoning and words as they arrive, sent at most every
+        LIVE_EVERY_S as a "live_delta" event (display only; the final message follows)."""
+        buf: dict[str, list[str]] = {"reasoning": [], "text": []}
+        last = [0.0]
+
+        def on_delta(kind: str, piece: str) -> None:
+            buf.setdefault(kind, []).append(piece)
+            now = time.monotonic()
+            if now - last[0] >= LIVE_EVERY_S:
+                last[0] = now
+                for k, parts in buf.items():
+                    if parts:
+                        self._emit("live_delta", {"kind": k, "text": "".join(parts)})
+                        parts.clear()
+
+        return on_delta
+
     # ---- public --------------------------------------------------------------------------
 
     def add_user_message(self, text: str) -> None:
@@ -151,6 +173,8 @@ class AgentLoop:
                 return LoopOutcome("max_steps", steps=steps)
             try:
                 self._emit("model_wait", {"step": self.step + 1})
+                if hasattr(self.model, "on_delta"):
+                    self.model.on_delta = self._live_delta()
                 msg = self.model.complete(self._context(), self.tools)
             except _MODEL_ERRORS as exc:
                 reason = f"{MODEL_ERROR}: {type(exc).__name__}: {_short(' '.join(str(exc).split()))}"
@@ -163,7 +187,7 @@ class AgentLoop:
                           reasoning=getattr(msg, "reasoning", None))
             self._add(msg)
             if msg.reasoning:
-                self._emit("thinking", {"text": msg.reasoning[-2000:]})
+                self._emit("thinking", {"text": msg.reasoning[:LIVE_CAP]})
             if msg.text:
                 self._emit("assistant_text", {"text": _short(msg.text, "text")})
             if not msg.tool_calls:

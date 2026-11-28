@@ -637,7 +637,7 @@ class RunEngine:
                 self.on_event(ev)
             except Exception as err:  # noqa: BLE001 - a broken display must not end the run
                 _warn(f"event display failed: {err}")
-        if self._post:
+        if self._post and kind != "live_delta":  # live pieces are display only, not logged
             try:
                 self._post(f"engine.{kind}", {"phase": self.phase, **data})
             except Exception as err:  # noqa: BLE001

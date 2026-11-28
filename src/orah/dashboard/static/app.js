@@ -87,6 +87,28 @@ function stopWaiting() {
   clearInterval(waitTimer); waitTimer = null;
   const w = $("chat").querySelector(".msg.waiting");
   if (w) w.remove();
+  const l = $("chat").querySelector(".msg.live");
+  if (l) l.remove();
+}
+
+// the turn being written right now (reasoning or words), replaced by the final message
+function showLive(live) {
+  const box = $("chat");
+  let msg = box.querySelector(".msg.live");
+  if (!live || !live.text) { if (msg) msg.remove(); return; }
+  if (!msg) {
+    const w = box.querySelector(".msg.waiting");
+    if (w) w.remove();
+    clearInterval(waitTimer); waitTimer = null;
+    msg = el("div", "msg live " + (live.kind === "text" ? "say" : "think"));
+    msg.appendChild(el("span", "who label", ""));
+    msg.appendChild(el("p", ""));
+    box.appendChild(msg);
+  }
+  msg.className = "msg live " + (live.kind === "text" ? "say" : "think");
+  msg.querySelector(".who").textContent = live.kind === "text" ? "agent is writing ●" : "agent is thinking ●";
+  msg.querySelector("p").textContent = live.text;
+  toBottom();
 }
 
 // a live "agent is thinking" bubble with a running seconds counter, until its answer lands
@@ -543,6 +565,9 @@ function connect() {
     setPhase("idle");
     renderTimers();
     setTimeout(() => { live = true; }, 300);
+  });
+  es.addEventListener("live", (m) => {
+    try { showLive(JSON.parse(m.data)); } catch (err) { console.error(err); }
   });
   es.addEventListener("arm", (m) => {
     try { showArm(JSON.parse(m.data)); } catch (err) { console.error(err); }

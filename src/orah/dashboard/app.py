@@ -47,6 +47,7 @@ STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 _RUN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 END_JOIN_S = 30.0  # how long shutdown waits for the engine to end the run (arm stopped first)
+LIVE_CHARS = 40000  # the live (still being written) reasoning kept for the page
 MAX_EVENTS = 5000  # per run; older events are dropped and replay starts with a marker
 EXIT_VERDICT = {"solved": None, "note": "interrupted: dashboard exit"}
 ARM_FIELDS = ("stop_latched", "latched_by", "stop_reason", "moving", "torque", "error")
@@ -191,6 +192,8 @@ class _Desk:
         self.gen = 0  # bumps on every new run; streams then reset and replay
         self.seq = 0
         self.events: deque[dict] = deque(maxlen=max_events)
+        self.live: dict | None = None  # reasoning or text of the turn being written
+        self.live_ver = 0
         self.thread: threading.Thread | None = None
         self.engine: Any = None
         self._engine_closed = False
@@ -224,6 +227,16 @@ class _Desk:
 
     def on_event(self, ev: Event) -> None:
         with self.lock:
+            if ev.kind == "live_delta":  # the turn being written: a side channel, not the log
+                kind = ev.data.get("kind", "reasoning")
+                if self.live is None or self.live["kind"] != kind:
+                    self.live = {"kind": kind, "text": ""}
+                self.live["text"] = (self.live["text"] + str(ev.data.get("text", "")))[-LIVE_CHARS:]
+                self.live_ver += 1
+                return
+            if ev.kind in ("thinking", "assistant_text", "tool_call", "model_wait") and self.live:
+                self.live = None
+                self.live_ver += 1
             self._append_locked(ev.t, ev.phase, ev.kind, ev.data)
 
     def local(self, kind: str, data: dict) -> None:
@@ -258,6 +271,8 @@ class _Desk:
                 raise HTTPException(409, "a run is already in progress; end it first")
             self.gen += 1
             self.events = deque(maxlen=self.max_events)
+            self.live = None
+            self.live_ver += 1
             self.engine = None
             self._engine_closed = False
             self.gate = DashboardGate()
@@ -363,6 +378,7 @@ class _Desk:
 
     async def stream(self, request: Request):
         gen, last_seq, arm_ver, idle_since = None, 0, 0, time.monotonic()
+        live_ver = 0
         yield "retry: 2000\n\n"
         while not self.closing.is_set():
             out: list[str] = []
@@ -388,6 +404,10 @@ class _Desk:
             for ev in new:
                 out.append(f"id: {ev['seq']}\ndata: {json.dumps(ev, default=str)}\n\n")
                 last_seq = ev["seq"]
+            with self.lock:
+                if self.live_ver != live_ver:
+                    live_ver = self.live_ver
+                    out.append(f"event: live\ndata: {json.dumps(self.live)}\n\n")
             if out:
                 for chunk in out:
                     yield chunk

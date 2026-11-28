@@ -248,3 +248,5 @@ a.trace { color: var(--ink); } a.trace:hover { color: var(--accent); }
 .custom-row[hidden] { display: none; }
 .custom-row label { display: flex; align-items: center; gap: 6px; }
 .custom-row input[type=color] { width: 34px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: none; cursor: pointer; }
+.msg.live .who { color: var(--accent); }
+.msg.live .who::after { content: ""; }

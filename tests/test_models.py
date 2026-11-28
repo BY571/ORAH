@@ -547,3 +547,46 @@ def test_token_usage_is_read_from_both_providers():
         "stop_sequence": None, "usage": {"input_tokens": 300, "output_tokens": 40}})
     out = make_model(_anthropic_cfg(), route.client).complete(_history(), [])
     assert out.usage == {"input": 300, "output": 40}
+
+
+def _sse(chunks):
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return httpx2.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+
+def _chunk(delta, finish=None, usage=None):
+    c = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
+         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    if usage:
+        c["usage"] = usage
+        c["choices"] = []
+    return c
+
+
+def test_openai_streams_reasoning_and_assembles_the_same_message():
+    """With on_delta set the request streams; pieces reach the hook and the final Message has
+    the whole reasoning, text, tool call and usage."""
+    chunks = [
+        _chunk({"role": "assistant", "reasoning_content": "The cube "}),
+        _chunk({"reasoning_content": "is green."}),
+        _chunk({"content": "Moving."}),
+        _chunk({"tool_calls": [{"index": 0, "id": "c9", "type": "function",
+                                "function": {"name": "move_to", "arguments": "{\"x\""}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ": 0.2}"}}]}, finish="tool_calls"),
+        _chunk({}, usage={"prompt_tokens": 50, "completion_tokens": 9, "total_tokens": 59}),
+    ]
+    seen: list = []
+    bodies: list = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return _sse(chunks)
+
+    model = make_model(_openai_cfg(), httpx2.Client(transport=httpx2.MockTransport(respond)))
+    model.on_delta = lambda kind, text: seen.append((kind, text))
+    out = model.complete([Message(role="user", text="go")], [FakeTool()])
+    assert bodies[0]["stream"] is True and bodies[0]["stream_options"] == {"include_usage": True}
+    assert seen == [("reasoning", "The cube "), ("reasoning", "is green."), ("text", "Moving.")]
+    assert out.reasoning == "The cube is green." and out.text == "Moving."
+    assert [(c.id, c.name, c.args) for c in out.tool_calls] == [("c9", "move_to", {"x": 0.2})]
+    assert out.usage == {"input": 50, "output": 9}

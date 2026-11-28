@@ -210,7 +210,7 @@ def test_move_error_count_restarts_after_a_halt(tmp_path):
 def test_loop_events(tmp_path):
     events = []
     calls = []
-    model = ScriptedModel([say("hello", ("observe", {"code": "x" * 5000})),
+    model = ScriptedModel([say("hello", ("observe", {"code": "x" * 50_000})),
                            say("", ("finish", {}))])
     loop = AgentLoop(model, [make_tool("observe", calls, image_result)], tmp_path / "t.jsonl",
                      on_event=lambda kind, data: events.append((kind, data)))
@@ -224,19 +224,19 @@ def test_loop_events(tmp_path):
     assert events[3][1]["name"] == "finish"  # the stop tool is shown, then returned
     assert events[0][1]["text"] == "hello"
     assert events[1][1]["name"] == "observe"
-    assert len(events[1][1]["args"]["code"]) < 5000
+    assert len(events[1][1]["args"]["code"]) < 41_000  # display cap (LIVE_CAP), transcript keeps all
     assert len(events[2][1]["images"]) == 2
 
 
 def test_assistant_text_event_truncated(tmp_path):
     events = []
-    model = ScriptedModel([say("y" * 5000, ("finish", {}))])
+    model = ScriptedModel([say("y" * 50_000, ("finish", {}))])
     loop = AgentLoop(model, [], tmp_path / "t.jsonl", on_event=lambda k, d: events.append((k, d)))
     loop.add_user_message("go")
     loop.step_until({"finish"})
     said = next(d for k, d in events if k == "assistant_text")
-    assert 2000 <= len(said["text"]) < 2100
-    assert loop.messages[-1].text == "y" * 5000  # the transcript keeps the full text
+    assert 40_000 <= len(said["text"]) < 40_100
+    assert loop.messages[-1].text == "y" * 50_000  # the transcript keeps the full text
 
 
 def test_long_tool_result_is_capped_in_context_but_kept_in_transcript(tmp_path):
@@ -333,3 +333,41 @@ def test_system_and_user_prompts_are_emitted(tmp_path):
               on_event=lambda k, d: events.append((k, d))).add_user_message("pick the cube")
     assert ("prompt", {"role": "system", "text": "be careful"}) in events
     assert ("prompt", {"role": "user", "text": "pick the cube"}) in events
+
+
+def test_long_thinking_reaches_the_dashboard_whole(tmp_path):
+    """Regression: only the last 2000 characters of the reasoning were shown."""
+    from orah.models import Message
+
+    events: list = []
+    long = "start " + "x" * 5000 + " end"
+    think = Message(role="assistant", text="", reasoning=long,
+                    tool_calls=say("", ("finish", {"summary": "x"})).tool_calls)
+    loop = AgentLoop(ScriptedModel([think]), [make_tool("finish", [])], tmp_path / "t.jsonl",
+                     on_event=lambda k, d: events.append((k, d)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    assert ("thinking", {"text": long}) in events
+
+
+def test_live_deltas_are_emitted_while_the_model_writes(tmp_path, monkeypatch):
+    import orah.agent.loop as loop_mod
+
+    monkeypatch.setattr(loop_mod, "LIVE_EVERY_S", 0.0)
+    events: list = []
+    final = say("", ("finish", {"summary": "x"}))
+
+    class Streaming(ScriptedModel):
+        on_delta = None
+
+        def complete(self, messages, tools):
+            self.on_delta("reasoning", "thinking about ")
+            self.on_delta("reasoning", "the cube")
+            return super().complete(messages, tools)
+
+    loop = AgentLoop(Streaming([final]), [make_tool("finish", [])], tmp_path / "t.jsonl",
+                     on_event=lambda k, d: events.append((k, d)))
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    live = [d["text"] for k, d in events if k == "live_delta"]
+    assert "".join(live) == "thinking about the cube"
