@@ -539,8 +539,13 @@ def create_dashboard(
         return bool(st.get("stop_latched")), st
 
     @app.get("/")
-    def page() -> FileResponse:
-        return FileResponse(STATIC / "index.html", media_type="text/html")
+    def page() -> Response:
+        # versioned asset links and no caching: an updated ORAH never shows a stale page
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        for name in ("style.css", "app.js"):
+            v = int((STATIC / name).stat().st_mtime)
+            html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
+        return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
