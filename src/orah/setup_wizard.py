@@ -41,10 +41,26 @@ Calibration is about to start. ORAH moves nothing: YOU move the arm by hand.
   3. The result is saved as the calibration file for this robot id."""
 
 
+def _styled() -> bool:
+    import sys
+
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _ansi(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _styled() else text
+
+
 def default_ask(prompt: str, default: str | None = None) -> str:
-    suffix = f" [{default}]" if default is not None else ""
-    answer = input(f"{prompt}{suffix}: ").strip()
+    suffix = _ansi("2", f" [{default}]") if default is not None else ""
+    answer = input(f"{_ansi('1', '› ' + prompt)}{suffix}: ").strip()
     return answer or (default or "")
+
+
+def step_header(n: int, total: int, title: str) -> str:
+    """'── Step 3 of 7 · Calibration ──' with a blank line before it; teal and bold on a tty."""
+    text = f"── Step {n} of {total} · {title} "
+    return "\n" + _ansi("1;38;5;30", text + "─" * max(4, 60 - len(text)))
 
 
 def list_serial_ports() -> list[tuple[str, str]]:
@@ -689,8 +705,8 @@ def run(
     if daemon_running():
         raise SystemExit("orahd is running and owns the arm and cameras: stop it (`orah stop`, "
                          "then end the orahd process) before running setup")
-    say("ORAH setup. Nothing moves the arm except the calibration you do by hand. "
-        "Type b at any prompt to go back.")
+    say(_ansi("1", "ORAH setup") + "\nNothing moves the arm except the calibration you do by "
+        "hand. Type b at any prompt to go back, Enter to take the [default].")
     calibration_dir = paths.data_dir() / "calibration"
     s: dict = {}
 
@@ -838,10 +854,13 @@ def run(
 
     steps = [port_step, cameras_step, calibration_step, workspace_step, source_step, model_step,
              confirm_step]
+    titles = ["Arm", "Cameras", "Calibration", "Workspace", "Model provider", "Model",
+              "Review and save"]
     answers: list[Answers] = [{} for _ in steps]
     i = 0
     while i < len(steps):
         now: Answers = {}
+        say(step_header(i + 1, len(steps), titles[i]))
         try:
             steps[i](_step_ask(ask, answers[i], now))
         except _Back:
