@@ -102,6 +102,12 @@ Claude Code has a shell, so stop it from clearing your stops. Add this to `.clau
 ```
 </details>
 
+<details>
+<summary>Local models</summary>
+
+Any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). `orah model check NAME` then tests listing, chat, a tool call and an image. Recipes per hardware are in [recipes/README.md](recipes/README.md).
+</details>
+
 ## Safety
 
 Read this before an agent moves a real arm.
@@ -126,7 +132,7 @@ Read this before an agent moves a real arm.
 
 Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown keys are rejected.
 
-- **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`). `default_agent` picks one.
+- **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `temperature`, `extra_body`). `default_agent` picks one.
 - **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (x, y, z ranges in meters), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
 - **`compute`**: extra machines (Jetson, eGPU). Shown to the agent; dispatch is not built yet.
@@ -137,6 +143,6 @@ Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.jso
 
 ## Roadmap
 
-Local models (Qwen on a DGX Spark) through OpenAI compatible endpoints, dispatching jobs to extra compute, an `orah eval` benchmark, embedding search for the library, and a sandboxed code session.
+Dispatching jobs to extra compute, an `orah eval` benchmark, embedding search for the library, and a sandboxed code session.
 
 Related research is listed in [reference_papers/](reference_papers/README.md). License: Apache 2.0.

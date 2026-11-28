@@ -5,12 +5,12 @@ agents:
     provider: anthropic
     model: claude-sonnet-4-5          # any Anthropic model id
     key_env: ANTHROPIC_API_KEY
-  qwen-spark:
+  qwen-spark:                        # any OpenAI compatible server, see recipes/README.md
     kind: local
     provider: openai_compat
-    model: your-model-name
-    endpoint: http://SPARK_HOST:8000/v1   # replace with your inference server
-    runs_on: SPARK_HOST
+    endpoint: http://my-spark:8888/v1
+    model: Qwen3.8-Flash-Next
+    runs_on: my-spark
 default_agent: claude
 
 robot:
