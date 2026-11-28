@@ -156,16 +156,42 @@ class OpenAICompatModel:
                 f"{what} for model {self.cfg.model} ({exc.status_code}: {exc.message}). ORAH needs "
                 f"tool calls and image input; run `orah model check {self.name}`"
             ) from exc
-        msg = resp.choices[0].message
-        calls: list[ToolCall] = []
-        for tc in msg.tool_calls or []:
-            raw = tc.function.arguments or "{}"
-            try:
-                args = json.loads(raw)
-                if not isinstance(args, dict):
-                    raise TypeError("arguments are not an object")
-            except (ValueError, TypeError):
-                args = {"_invalid_arguments": raw}
-            calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args))
-        # reasoning_content (vLLM, llama.cpp) is not the reply and is never replayed
-        return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls)
+        out = _parse(resp)
+        if _empty_turn(resp, out):
+            # TensorFold #76: a control token in the reasoning ends the turn with no answer;
+            # one retry without thinking
+            retry = dict(kwargs, extra_body=_merge(self.cfg.extra_body, _NO_THINKING))
+            out = _parse(self._create(retry))
+        return out
+
+
+_NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """A copy of `base` with `extra` merged in, nested dicts merged key by key."""
+    out = dict(base)
+    for k, v in extra.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _empty_turn(resp: Any, out: Message) -> bool:
+    return (resp.choices[0].finish_reason in ("stop", "length")
+            and not out.text.strip() and not out.tool_calls)
+
+
+def _parse(resp: Any) -> Message:
+    msg = resp.choices[0].message
+    calls: list[ToolCall] = []
+    for tc in msg.tool_calls or []:
+        raw = tc.function.arguments or "{}"
+        try:
+            args = json.loads(raw)
+            if not isinstance(args, dict):
+                raise TypeError("arguments are not an object")
+        except (ValueError, TypeError):
+            args = {"_invalid_arguments": raw}
+        calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args))
+    # reasoning_content (vLLM, llama.cpp) is not the reply and is never replayed
+    return Message(role="assistant", text=_strip_think(msg.content or ""), tool_calls=calls)

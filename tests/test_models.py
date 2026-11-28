@@ -422,3 +422,57 @@ def test_rejected_tools_or_images_name_the_agent_and_the_check(message, word):
         model.complete([Message(role="user", text="x", images=[ImagePart("w", PNG)])], [FakeTool()])
     text = str(info.value)
     assert "qwen-spark" in text and word in text and "orah model check qwen-spark" in text
+
+
+class Replies:
+    """Answers each chat request with the next reply in the list (the last one repeats)."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.bodies: list[dict] = []
+
+    def respond(self, request):
+        self.bodies.append(json.loads(request.content))
+        reply = self.replies[min(len(self.bodies), len(self.replies)) - 1]
+        return httpx2.Response(200, json=reply)
+
+    @property
+    def client(self):
+        return httpx2.Client(transport=httpx2.MockTransport(self.respond))
+
+
+def _finish(message, finish_reason):
+    reply = _openai_reply(message)
+    reply["choices"][0]["finish_reason"] = finish_reason
+    return reply
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length"])
+def test_empty_turn_is_retried_once_without_thinking(finish_reason):
+    # TensorFold #76: a control token in the reasoning ends the turn with empty content
+    empty = _finish({"role": "assistant", "content": "", "reasoning_content": "cut"}, finish_reason)
+    server = Replies(empty, _openai_reply({"role": "assistant", "content": "answer"}))
+    cfg = _local_cfg(extra_body={"chat_template_kwargs": {"reasoning_effort": "low"}, "top_k": 20})
+    out = make_model(cfg, server.client).complete([Message(role="user", text="x")], [])
+    assert out.text == "answer" and len(server.bodies) == 2
+    assert "enable_thinking" not in json.dumps(server.bodies[0])
+    retry = server.bodies[1]
+    assert retry["chat_template_kwargs"] == {"reasoning_effort": "low", "enable_thinking": False}
+    assert retry["top_k"] == 20
+    assert cfg.extra_body == {"chat_template_kwargs": {"reasoning_effort": "low"}, "top_k": 20}
+
+
+def test_empty_turn_is_retried_only_once():
+    empty = _finish({"role": "assistant", "content": None}, "stop")
+    server = Replies(empty)
+    out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")], [])
+    assert out.text == "" and len(server.bodies) == 2
+
+
+def test_a_turn_with_only_tool_calls_is_not_retried():
+    call = {"id": "c1", "type": "function", "function": {"name": "move_to", "arguments": "{}"}}
+    server = Replies(_finish({"role": "assistant", "content": None, "tool_calls": [call]},
+                             "tool_calls"))
+    out = make_model(_local_cfg(), server.client).complete([Message(role="user", text="x")],
+                                                           [FakeTool()])
+    assert out.tool_calls and len(server.bodies) == 1
