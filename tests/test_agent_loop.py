@@ -216,6 +216,8 @@ def test_loop_events(tmp_path):
                      on_event=lambda kind, data: events.append((kind, data)))
     loop.add_user_message("go")
     loop.step_until({"finish"})
+    assert events[0][0] == "prompt"  # the user prompt opens the conversation
+    events = events[1:]
     kinds = [k for k, _ in events]
     assert kinds == ["assistant_text", "tool_call", "tool_result", "tool_call"]
     assert events[3][1]["name"] == "finish"  # the stop tool is shown, then returned
@@ -231,7 +233,8 @@ def test_assistant_text_event_truncated(tmp_path):
     loop = AgentLoop(model, [], tmp_path / "t.jsonl", on_event=lambda k, d: events.append((k, d)))
     loop.add_user_message("go")
     loop.step_until({"finish"})
-    assert 2000 <= len(events[0][1]["text"]) < 2100
+    said = next(d for k, d in events if k == "assistant_text")
+    assert 2000 <= len(said["text"]) < 2100
     assert loop.messages[-1].text == "y" * 5000  # the transcript keeps the full text
 
 
@@ -321,3 +324,11 @@ def test_model_thinking_is_emitted_for_the_dashboard(tmp_path):
     loop.add_user_message("go")
     loop.step_until({"finish"})
     assert ("thinking", {"text": "Let me find the green cube first."}) in events
+
+
+def test_system_and_user_prompts_are_emitted(tmp_path):
+    events: list = []
+    AgentLoop(ScriptedModel([]), [], tmp_path / "t.jsonl", system="be careful",
+              on_event=lambda k, d: events.append((k, d))).add_user_message("pick the cube")
+    assert ("prompt", {"role": "system", "text": "be careful"}) in events
+    assert ("prompt", {"role": "user", "text": "pick the cube"}) in events

@@ -62,14 +62,25 @@ function solvedWord(v) {
 function timeline() { return $("timeline"); }
 
 // the agent's thinking and words, newest at the bottom, kept scrolled to the end
-function chat(kind, text) {
+const CHAT_WHO = { think: "agent thinks", say: "agent says", system: "system prompt",
+  user: "prompt to agent", call: "agent calls", result: "result" };
+
+function chat(kind, text, folded) {
   const box = $("chat");
   const empty = box.querySelector(".empty");
   if (empty) empty.remove();
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const msg = el("div", "msg " + kind);
-  msg.appendChild(el("span", "who label", kind === "think" ? "thinking" : "says"));
-  msg.appendChild(el("p", "", String(text || "").trim()));
+  const body = String(text || "").trim();
+  if (folded) {  // long text (system prompt, code, results): one line, click to open
+    const det = document.createElement("details");
+    det.appendChild(el("summary", "who label", `${CHAT_WHO[kind] || kind} · ${short(body.split("\n")[0], 90)}`));
+    det.appendChild(el("pre", "", body));
+    msg.appendChild(det);
+  } else {
+    msg.appendChild(el("span", "who label", CHAT_WHO[kind] || kind));
+    msg.appendChild(el("p", "", body));
+  }
   box.appendChild(msg);
   while (box.children.length > 200) box.firstChild.remove();
   if (stick) box.scrollTop = box.scrollHeight;
@@ -157,6 +168,8 @@ function renderTech() {
 }
 
 function onToolCall(d) {
+  const a = d.args || {};
+  chat("call", `${d.name}${a.code ? "\n" + a.code : Object.keys(a).length ? " " + JSON.stringify(a) : ""}`, !!a.code);
   run.tools[d.name] = (run.tools[d.name] || 0) + 1;
   renderTech();
   if (d.name === "request_inference") return; // shown by inference_requested
@@ -190,6 +203,7 @@ function onToolCall(d) {
 }
 
 function onToolResult(d) {
+  chat("result", `${d.name}: ${d.text || ""}`, (d.text || "").length > 160);
   run.images += (d.images || []).length;
   renderTech();
   const i = run.openCalls.findIndex((c) => c.name === d.name);
@@ -404,6 +418,7 @@ function handle(ev) {
       renderTimers();
       break;
     case "thinking": chat("think", d.text); break;
+    case "prompt": chat(d.role === "system" ? "system" : "user", d.text, d.role === "system"); break;
     case "assistant_text": {
       chat("say", d.text);
       const body = addStep("say", "say");

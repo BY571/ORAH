@@ -127,12 +127,14 @@ class AgentLoop:
         self.folder.mkdir(parents=True, exist_ok=True)
         if system:
             self._add(Message(role="system", text=system))
+            self._emit("prompt", {"role": "system", "text": system[:20000]})
 
     # ---- public --------------------------------------------------------------------------
 
     def add_user_message(self, text: str) -> None:
         self._flush_pending()
         self._add(Message(role="user", text=text))
+        self._emit("prompt", {"role": "user", "text": text[:20000]})
 
     def answer(self, outcome: LoopOutcome, text: str) -> None:
         """Give the result for the stop tool `outcome` returned (sent with the next turn)."""
