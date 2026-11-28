@@ -233,3 +233,10 @@ td.res-solved { font-weight: 700; }
 .chat .msg.say p { color: var(--ink); }
 .chat .msg.say .who { color: var(--accent); }
 #chat-panel { margin-bottom: 28px; }
+
+/* technical strip under the timers */
+.tech { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--rule, #d8d2c6); }
+.tech div { display: flex; gap: 8px; align-items: baseline; }
+.tech dt { color: var(--muted); }
+.tech dd { margin: 0; color: var(--ink); text-transform: none; letter-spacing: 0; }
+#x-model { color: var(--accent); }

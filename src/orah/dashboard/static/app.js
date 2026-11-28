@@ -26,7 +26,7 @@ function freshRun() {
     task: null, judge: null, runId: null, phase: "idle", ending: false, closed: false,
     step: 0, openCalls: [], attempt: 0, pauseReason: null,
     timer: { explore_s: 0, inference_s: 0, running: null, t: 0 },
-    tokens: null,
+    tokens: null, tools: {}, images: 0, lastIn: null,
   };
 }
 
@@ -144,7 +144,21 @@ function tagFor(name) {
   return "tool";
 }
 
+function renderTech() {
+  const t = run.tokens || {};
+  let i = 0, o = 0;
+  for (const p of ["explore", "inference"]) { i += (t[p] || {}).input || 0; o += (t[p] || {}).output || 0; }
+  $("x-tokens").textContent = `${fmtTokens(i + o)} (${fmtTokens(i)} in, ${fmtTokens(o)} out)`;
+  $("x-context").textContent = run.lastIn === null ? "-" : `${fmtTokens(run.lastIn)} in context`;
+  const names = Object.entries(run.tools).sort((a, b) => b[1] - a[1]);
+  const n = names.reduce((s, [, c]) => s + c, 0);
+  $("x-tools").textContent = n ? `${n} (${names.map(([k, c]) => `${k} ${c}`).join(", ")})` : "0";
+  $("x-images").textContent = String(run.images);
+}
+
 function onToolCall(d) {
+  run.tools[d.name] = (run.tools[d.name] || 0) + 1;
+  renderTech();
   if (d.name === "request_inference") return; // shown by inference_requested
   const body = addStep("tool", tagFor(d.name));
   const args = d.args || {};
@@ -176,6 +190,8 @@ function onToolCall(d) {
 }
 
 function onToolResult(d) {
+  run.images += (d.images || []).length;
+  renderTech();
   const i = run.openCalls.findIndex((c) => c.name === d.name);
   let body;
   if (i >= 0) {
@@ -372,10 +388,16 @@ function handle(ev) {
       }
       break;
     }
-    case "tokens":
+    case "tokens": {
+      // the growth of total input since the last update is the newest turn's prompt size
+      const prev = run.tokens, sum = (x) => ((x || {}).explore || {}).input + ((x || {}).inference || {}).input;
+      if (prev) run.lastIn = sum(d) - sum(prev);
+      else run.lastIn = sum(d);
       run.tokens = d;
       renderTokens();
+      renderTech();
       break;
+    }
     case "timer":
       run.timer = { explore_s: d.explore_s || 0, inference_s: d.inference_s || 0,
                     running: d.running, t: ev.t };
@@ -428,7 +450,7 @@ function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("reset", () => {
     live = false;
-    run = freshRun();
+    run = freshRun(); renderTech();
     clearTimeline();
     hideAction();
     $("taskline").textContent = "No run in progress.";
@@ -642,9 +664,15 @@ function chart(rows, value, style) {
 
 // ---- start ------------------------------------------------------------------------------
 
-run = freshRun();
+run = freshRun(); renderTech();
 setPhase("idle");
 renderTimers();
 setInterval(renderTimers, 100);
 loadHistory();
 connect();
+fetch("/api/info").then((r) => r.json()).then((i) => {
+  $("x-model").textContent = i.model
+    ? `${i.model} · ${i.kind === "local" ? "local" : "api"} · agent ${i.agent}`
+    : `agent ${i.agent || "?"} not configured`;
+  if (i.where) $("x-model").title = i.where;
+}).catch(() => { $("x-model").textContent = "unknown"; });

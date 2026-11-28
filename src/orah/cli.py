@@ -377,7 +377,7 @@ def dashboard(
         typer.echo(str(exc))
         raise typer.Exit(1) from None
     try:
-        web = create_dashboard(cfg, engine_factory, host=host, port=port)
+        web = create_dashboard(cfg, engine_factory, host=host, port=port, agent=agent)
         typer.echo(f"orah dashboard on http://{host}:{port} (orahd at {url}, agent {agent})")
         _open_browser(f"http://{host}:{port}")
         serve_dashboard(web, host, port)

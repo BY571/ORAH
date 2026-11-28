@@ -961,3 +961,16 @@ def test_move_home_is_refused_during_a_run(tmp_path):
         wait_for(lambda: engines and engines[0].gate.waiting == "operator")
         r = client.post("/api/home", headers=OWN)
         assert r.status_code == 409 and "end the run" in r.json()["detail"]
+
+
+def test_info_names_the_agent_and_model(tmp_path):
+    from orah.dashboard.app import create_dashboard
+
+    cfg = daemon_config()
+    name = cfg.default_agent
+    app = create_dashboard(cfg, lambda *a: None, operator=FakeOperator(),
+                           runs_dir=tmp_path / "runs", port=8766, agent=name)
+    with TestClient(app, base_url=BASE) as client:
+        info = client.get("/api/info").json()
+    assert info["agent"] == name and info["model"] == cfg.agents[name].model
+    assert info["kind"] == cfg.agents[name].kind

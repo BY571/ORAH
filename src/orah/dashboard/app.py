@@ -472,6 +472,7 @@ def create_dashboard(
     arm_poll_s: float = 1.0,
     max_events: int = MAX_EVENTS,
     end_join_s: float = END_JOIN_S,
+    agent: str | None = None,
 ) -> FastAPI:
     """The dashboard app. `engine_factory(gate, on_event, judge)` builds a fresh engine for
     each run (with `run(task)`, `cancel()`, `run_id`, and optionally `close()` called once
@@ -622,6 +623,16 @@ def create_dashboard(
             continued = gate.answer("operator", "continue",
                                     gate.opened()["operator"]) is None
         return {"resumed": True, "continued": continued}
+
+    @app.get("/api/info")
+    def info() -> dict:
+        """Which agent and model runs; shown in the masthead."""
+        name = agent or cfg.default_agent
+        a = cfg.agents.get(name) if name else None
+        if a is None:
+            return {"agent": name, "model": None, "where": None}
+        where = a.endpoint if a.kind == "local" else a.provider
+        return {"agent": name, "model": a.model, "kind": a.kind, "where": where}
 
     @app.post("/api/relax")
     def relax() -> dict:
