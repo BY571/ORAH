@@ -45,6 +45,13 @@ def _robot_frame(cfg: OrahConfig) -> str:
         "0 (closed) to 100 (open), positions in metres in the robot base frame (x forward, "
         "y left, z up, origin at the base), rotations as roll/pitch/yaw radians.\n"
         f"{_workspace(cfg)} The table is at z = {cfg.robot.table_z} m.\n"
+        "The gripper tip is a fixed point near the fingertips, about 16 cm beyond the wrist "
+        "joint. Its rotation R = Rz(yaw) Ry(pitch) Rx(roll) (extrinsic x, y, z); the fingers "
+        "point along R's third column, so roll, pitch, yaw = (pi, 0, 0) points them straight "
+        "down. Orientation is a soft goal: a move with roll, pitch and yaw tries to match it "
+        "but may come close only, and a move without them keeps roughly the current "
+        "orientation. A move that reports done can still land a centimetre or two from its "
+        "target; every move result gives the tip position it really reached.\n"
         "Every move is safety checked by the daemon (joint limits, table, workspace, speed "
         "caps). A rejected move comes back as a tool result with the reason; the arm did not "
         "move, so adjust and retry. If a move comes back stopped or watchdog, the arm halted "
@@ -52,6 +59,12 @@ def _robot_frame(cfg: OrahConfig) -> str:
         "call the stop tool unless something is unsafe; after it you cannot move again until "
         "the operator resumes."
     )
+
+
+CAMERA_MOUNTS = {
+    "wrist": "on the gripper, moving with it; the jaws are at the bottom of the image",
+    "overview": "fixed, looking at the robot and the table it works on",
+}
 
 
 def _cameras(cfg: OrahConfig) -> str:
@@ -62,7 +75,8 @@ def _cameras(cfg: OrahConfig) -> str:
              "with their file path.")]
     for name, cam in cfg.cameras.items():
         rot = f", image rotated {cam.rotation} degrees" if cam.rotation else ""
-        lines.append(f"- {name}: {cam.width}x{cam.height}{rot}")
+        mount = f", {CAMERA_MOUNTS[name]}" if name in CAMERA_MOUNTS else ""
+        lines.append(f"- {name}: {cam.width}x{cam.height}{rot}{mount}")
     return "\n".join(lines)
 
 
@@ -91,8 +105,33 @@ def format_hits(library_hits: Sequence[Any]) -> str:
     return "\n".join(lines)
 
 
+CODE_API = """## Code in run_python
+The session is persistent and has these names preloaded (do not import them):
+- `robot.move_to(x, y, z, roll=None, pitch=None, yaw=None, speed=1.0)`: give all three angles or none.
+- `robot.move_delta(dx=0, dy=0, dz=0, speed=1.0)`: relative move of the tip, metres.
+- `robot.move_joints(*, speed=1.0, **joints)`: keywords, e.g. `robot.move_joints(wrist_flex=30)`.
+- `robot.gripper(opening)` (0 closed to 100 open), `robot.home()`.
+- Every move returns a `MoveResult` with `.status` ("done", "rejected", "stopped", "watchdog", "error"), `.reason`, `.final_joints` and `.tip_xyz`. Check `.status` after every move: a rejected move did not move the arm.
+- `robot.state()`: dict with `joints`, `ee_pose` (`xyz`, `rpy`), `moving`, `torque`, `stop_latched`, `stop_reason`.
+- `cams.grab(name)`: one fresh RGB uint8 image (height x width x 3); `cams.grab_all()`: dict of all.
+- `show(img)`: return an RGB image to you, e.g. a crop with a grid you drew.
+- `np`, `cv2`.
+- `from orah.kinematics import Kinematics, Pose`: `K = Kinematics()`, `K.fk(joints)` gives a Pose (`.xyz`, `.rpy`), `K.ik(Pose(xyz, rpy), seed_joints)` gives joints or raises. It runs offline without moving the arm, so check reachability here instead of trying moves; the daemon still checks joint limits, the table and the workspace, so a move can be rejected anyway.
+Use only this API and the tools; do not read or list files outside the session."""
+
+
 def _tools(tools: Sequence[Any]) -> str:
     return "## Tools\n" + ", ".join(t.name for t in tools)
+
+
+METHOD = """## How to explore
+Work from first principles and build your understanding step by step. Know before you act:
+1. Scene. Look at every camera. Write down what each one shows, where the robot base is, which objects there are, and what is still unclear. Save it with save_note.
+2. Motion. Move the tip a few centimetres along x, then y, then z, looking after each move. Learn how each robot direction appears in each camera image. Save it.
+3. Gripper. Open and close it; learn what the wrist camera shows when the gripper is above something and how wide it opens.
+4. Locate. Before a move, predict where the tip will appear in the image; then move and compare. Turn what you learn into code that maps what you see to robot coordinates, and check it on a new point.
+5. Do. Build the task from small steps you have checked, save each working step as a skill, and request inference as soon as one plan seems plausible: a failed attempt tells you what to fix.
+Run one experiment per hypothesis and say what result you expect before you run it. If two approaches fail, stop and write down what you know before trying a third. Think briefly, then test: the robot answers faster than you can derive it. Save notes and skills as you learn, not at the end: the library is all that survives into the inference attempt and into later runs. After each turn you see how many turns are left in this phase and the tokens used this run; plan for them."""
 
 
 def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence[Any]) -> str:
@@ -101,8 +140,10 @@ def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence
         "to solve the task the user gives you. Look at the cameras, find out how commands move "
         "the arm, write and test code with run_python, and save what works with save_skill and "
         "save_note."),
+        METHOD,
         _robot_frame(cfg),
         _cameras(cfg),
+        CODE_API,
         _compute(cfg),
         format_hits(library_hits),
         ("## Skills\nSaved skills import with `from orah_lib import name` in run_python. After "
@@ -128,5 +169,6 @@ def inference_prompt(cfg: OrahConfig, tools: Sequence[Any], plan: str,
         format_hits(library_hits),
         _robot_frame(cfg),
         _cameras(cfg),
+        CODE_API,
         _tools(tools),
     ])

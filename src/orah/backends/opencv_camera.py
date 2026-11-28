@@ -31,6 +31,10 @@ class OpenCVCamera:
     FIRST_FRAME_TIMEOUT_S = 4.0  # slow webcams take seconds after STREAMON
     JOIN_S = 2.0
     READ_TIMEOUT_MS = 1000  # a stalled device returns from read() instead of hanging
+    # the old reader can hold the device until its last read() returns (up to READ_TIMEOUT_MS),
+    # so a reopen right after a stall may find it busy: try a few times before giving up
+    REOPEN_TRIES = 4
+    REOPEN_WAIT_S = 0.4
 
     def __init__(self, name: str, cfg: CameraCfg):
         self.name = name
@@ -125,12 +129,17 @@ class OpenCVCamera:
         if frame is None:
             # one reopen attempt (unplug/replug, stale handle) before giving up
             with self._reopen:
-                try:
-                    self.open()
-                except CameraError as exc:
-                    raise CameraError(
-                        f"camera {self.name!r}: read failed and reopen failed: {exc}"
-                    ) from exc
+                for attempt in range(self.REOPEN_TRIES):
+                    try:
+                        self.open()
+                        break
+                    except CameraError as exc:
+                        if attempt == self.REOPEN_TRIES - 1:
+                            raise CameraError(
+                                f"camera {self.name!r}: read failed and {self.REOPEN_TRIES} "
+                                f"reopen attempts failed: {exc}"
+                            ) from exc
+                        time.sleep(self.REOPEN_WAIT_S)
             frame = self._wait_fresh(requested)
             if frame is None:
                 raise CameraError(

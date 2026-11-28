@@ -84,6 +84,10 @@ def test_move_joints_roundtrip(daemon_client):
     body = r.json()
     assert body["status"] == "done" and body["reason"] == ""
     assert body["final_joints"]["shoulder_pan"] == pytest.approx(3.0)
+    # the reached tip is reported, and it is the forward kinematics of the final joints
+    from orah.kinematics import Kinematics
+    want = Kinematics().fk(body["final_joints"]).xyz
+    assert body["tip_xyz"] == pytest.approx(list(want), abs=1e-4)
     assert daemon_client.app.state.arm.read_joints()["shoulder_pan"] == pytest.approx(3.0)
 
 
@@ -587,7 +591,7 @@ def test_stop_when_logging_fails_still_halts(tmp_path, monkeypatch, capsys):
         r = httpx.post(base + "/stop", timeout=10)
         assert r.status_code == 200
         _assert_halted(arm, t, box, t0)  # the move also returns its result despite logging
-        assert set(box["move"].json()) == {"status", "reason", "final_joints"}
+        assert set(box["move"].json()) == {"status", "reason", "final_joints", "tip_xyz"}
     assert "No space left on device" in capsys.readouterr().err
 
 

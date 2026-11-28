@@ -789,6 +789,8 @@ def test_token_limit_ends_the_run_as_not_solved(live_daemon, tmp_path):
     assert "token limit reached (1,500 of 1,200)" in meta["verdict"]["note"]
     assert meta["verdict"]["timing"]["max_tokens"] == 1200
     assert len(model.calls) == 3  # the turn that crossed the limit was the last one
+    seen = (res.folder / "transcript.jsonl").read_text()
+    assert "tokens used this run: 500 of 1,200 (42%)" in seen  # the agent sees its budget
     robot.close()
 
 

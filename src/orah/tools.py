@@ -134,6 +134,8 @@ def _move_text(res: Any) -> ToolResult:
         text += "\nfinal joints (degrees, gripper 0-100): " + json.dumps(
             {k: round(v, 2) for k, v in res.final_joints.items()}
         )
+    if getattr(res, "tip_xyz", None):
+        text += f"\ngripper tip now at (metres, base frame): {res.tip_xyz}"
     return ToolResult(text)
 
 

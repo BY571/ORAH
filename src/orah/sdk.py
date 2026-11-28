@@ -291,6 +291,7 @@ class Robot(_Base):
                 status=data["status"],
                 reason=data.get("reason", ""),
                 final_joints=data.get("final_joints", {}),
+                tip_xyz=data.get("tip_xyz"),
             )
         except (KeyError, TypeError, AttributeError):
             raise OrahError(f"orahd {path}: malformed move result {str(data)[:200]}") from None

@@ -374,6 +374,24 @@ def test_reopen_once_then_camera_error(cap):
     assert len(cap.instances) == 2
 
 
+def test_reopen_retries_while_the_device_is_still_busy(cap, monkeypatch):
+    monkeypatch.setattr(OpenCVCamera, "REOPEN_WAIT_S", 0.0)
+    cap.plan = [[None], False, False, [bgr_frame()]]  # busy twice, then free
+    c = cam()
+    c.open()
+    assert tuple(c.grab()[0, 0]) == (0, 0, 255)
+    assert len(cap.instances) == 4
+
+
+def test_reopen_gives_up_after_its_tries(cap, monkeypatch):
+    monkeypatch.setattr(OpenCVCamera, "REOPEN_WAIT_S", 0.0)
+    cap.plan = [[None], False, False, False, False]
+    c = cam()
+    c.open()
+    with pytest.raises(CameraError, match="4 reopen attempts failed"):
+        c.grab()
+
+
 def test_open_failure_raises(cap):
     cap.plan = [False]
     with pytest.raises(CameraError, match="/dev/video0"):

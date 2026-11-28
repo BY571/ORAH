@@ -248,11 +248,13 @@ def test_long_tool_result_is_capped_in_context_but_kept_in_transcript(tmp_path):
     loop.add_user_message("go")
     loop.step_until({"finish"})
     sent = next(m for m in model.calls[1][0] if m.role == "tool").text
+    body, status = sent.rsplit("\n[", 1)  # the turn's budget line follows the last result
+    assert status == "turns left in this phase: 39]"
     assert len(sent) <= 8_200
-    assert sent.startswith("HEAD-") and sent.endswith("-TAIL")
+    assert body.startswith("HEAD-") and body.endswith("-TAIL")
     assert "transcript.jsonl" in sent and "omitted" in sent
     rows = [json.loads(line) for line in (tmp_path / "transcript.jsonl").read_text().splitlines()]
-    assert [r["text"] for r in rows if r["role"] == "tool"] == [big]
+    assert [r["text"] for r in rows if r["role"] == "tool"] == [big + "\n[" + status]
 
 
 def test_reasoning_goes_to_the_transcript_but_not_back_to_the_model(tmp_path):
@@ -387,3 +389,16 @@ def test_operator_message_reaches_the_model_at_the_next_turn(tmp_path):
     # it sits after the user prompt and before the first model turn's reply
     assert loop.messages[2].role == "assistant"
     assert ("prompt", {"role": "operator", "text": "look left first"}) in events
+
+
+def test_budget_line_follows_only_the_last_result_of_a_turn(tmp_path):
+    model = ScriptedModel([say("", ("observe", {}), ("observe", {})), say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", []), make_tool("finish", [])],
+                     tmp_path / "t.jsonl", max_steps=10,
+                     status=lambda: "tokens used this run: 1,500 of 10,000 (15%)")
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    tools = [m.text for m in loop.messages if m.role == "tool"]
+    assert "turns left" not in tools[0]
+    assert tools[1].endswith("\n[turns left in this phase: 9; tokens used this run: 1,500 of "
+                             "10,000 (15%)]")

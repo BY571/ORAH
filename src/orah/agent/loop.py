@@ -113,6 +113,7 @@ class AgentLoop:
         should_stop: Callable[[], bool] | None = None,
         halt_check: Callable[[str, ToolResult], str | None] | None = None,
         inbox: Callable[[], list[str]] | None = None,
+        status: Callable[[], str | None] | None = None,
     ):
         self.model = model
         self.tools = list(tools)
@@ -126,6 +127,7 @@ class AgentLoop:
         self.should_stop = should_stop
         self.halt_check = halt_check
         self.inbox = inbox  # operator messages waiting for the next model turn
+        self.status = status  # e.g. the run's token use, shown after each turn's results
         self.messages: list[Message] = []
         self.step = 0  # model turns so far, across step_until calls (labels frames)
         self._pending: tuple[str, list[str]] | None = None  # (call id, skipped call ids)
@@ -205,7 +207,8 @@ class AgentLoop:
                     self._emit("tool_call", {"name": call.name, "args": _short(call.args)})
                     self._pending = (call.id, rest)
                     return LoopOutcome("tool", call.name, call.args, steps, call.id)
-                res = self._execute(call)
+                last = i == len(msg.tool_calls) - 1
+                res = self._execute(call, self._status_line(steps) if last else "")
                 reason = _halt_reason(call.name, res) or self._move_error_halt(res)
                 if reason is None and self.halt_check is not None:
                     reason = self.halt_check(call.name, res)
@@ -228,7 +231,15 @@ class AgentLoop:
                     "the operator should check the arm and its cable")
         return None
 
-    def _execute(self, call) -> ToolResult:
+    def _status_line(self, steps: int) -> str:
+        """Budget the model can see: model turns left in this phase, plus the caller's status."""
+        parts = [f"turns left in this phase: {max(self.max_steps - steps, 0)}"]
+        extra = self.status() if self.status else None
+        if extra:
+            parts.append(extra)
+        return "\n[" + "; ".join(parts) + "]"
+
+    def _execute(self, call, suffix: str = "") -> ToolResult:
         self._emit("tool_call", {"name": call.name, "args": _short(call.args)})
         tool = self.by_name.get(call.name)
         if tool is None:
@@ -245,7 +256,7 @@ class AgentLoop:
                 frames.append(self._save_frame(f"{label} @ step {self.step}", rgb, n))
             except Exception as exc:  # noqa: BLE001
                 res = ToolResult(res.text + f"\nimage {label!r} could not be encoded: {exc}")
-        self._add(Message(role="tool", text=res.text, images=frames, tool_call_id=call.id))
+        self._add(Message(role="tool", text=res.text + suffix, images=frames, tool_call_id=call.id))
         self._emit("tool_result", {"name": call.name, "text": _short(res.text),
                                    "images": [f.path for f in frames]})
         return res

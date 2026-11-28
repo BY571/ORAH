@@ -66,6 +66,9 @@ class MoveResult:
     status: Status
     reason: str = ""
     final_joints: dict[str, float] = field(default_factory=dict)
+    # gripper tip (x, y, z metres, base frame) at final_joints, set by the daemon: a move that
+    # is "done" can still land a little off its target, so this is where the tip really is
+    tip_xyz: list[float] | None = None
 
 
 class _Reject(Exception):

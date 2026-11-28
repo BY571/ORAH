@@ -219,6 +219,11 @@ def create_app(
     def move(op: str, run, ctx: Ctx) -> dict:
         strict("request", ctx.request, ctx.run_id)  # before moving: a bad run id moves nothing
         result: MoveResult = run()
+        if result.final_joints and result.tip_xyz is None:
+            try:
+                result.tip_xyz = [round(v, 4) for v in kin.fk(result.final_joints).xyz]
+            except (KeyError, ValueError):  # partial joints (e.g. a gripper-only reading)
+                pass
         out = asdict(result)
         best_effort("move", {"op": op, "client": ctx.client, "result": out}, ctx.run_id)
         if result.final_joints:

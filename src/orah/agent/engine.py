@@ -563,6 +563,12 @@ class RunEngine:
     def _tokens_used(self) -> int:
         return sum(v["input"] + v["output"] for v in self.tokens.values())
 
+    def _budget_status(self) -> str:
+        used = self._tokens_used()
+        if self.max_tokens:
+            return f"tokens used this run: {used:,} of {self.max_tokens:,} ({100 * used / self.max_tokens:.0f}%)"
+        return f"tokens used this run: {used:,}"
+
     def _budget_note(self) -> str:
         return f"token limit reached ({self._tokens_used():,} of {self.max_tokens:,})"
 
@@ -615,7 +621,7 @@ class RunEngine:
                          self.max_images, self._loop_event, system=system,
                          should_stop=lambda: self._cancel.is_set() or self._budget_hit,
                          halt_check=self._halt_check,
-                         inbox=self._take_inbox)
+                         inbox=self._take_inbox, status=self._budget_status)
 
     def _wrap(self, tool: Tool) -> Tool:
         if tool.name != "run_python":
