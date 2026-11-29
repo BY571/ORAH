@@ -39,6 +39,9 @@ def trace_markdown(folder: Path) -> str:
     tokens = (verdict.get("timing") or {}).get("tokens")
     if tokens:
         out.append(f"- tokens: {json.dumps(tokens)}")
+    for i, a in enumerate((verdict.get("timing") or {}).get("attempts") or [], 1):
+        cost = f", {a['tokens']:,} tokens" if isinstance(a.get("tokens"), int) else ""
+        out.append(f"- attempt {i}: {a.get('inference_s')} s{cost}, solved: {a.get('solved')}")
     for path in transcripts(folder):
         out += ["", f"## {path.stem}", ""]
         for line in path.read_text(encoding="utf-8").splitlines():

@@ -125,3 +125,16 @@ def test_library_cli_lists_and_loads(tmp_path, monkeypatch):
     assert out.exit_code == 0, out.output
     assert library_counts(root) == (0, 1) and library_name(root) == "first"
     assert runner.invoke(app, ["library", "load", "nope"]).exit_code == 1
+
+
+def test_trace_header_lists_each_attempt_with_its_cost(tmp_path):
+    folder = tmp_path / "r1"
+    _transcript(folder)
+    timing = {"tokens": {"explore": {"input": 5, "output": 1}},
+              "attempts": [{"inference_s": 12.5, "tokens": 180000, "solved": False},
+                           {"inference_s": 9.0, "tokens": 150000, "solved": True}]}
+    (folder / "meta.json").write_text(json.dumps(
+        {"run_id": "r1", "task": "t", "verdict": {"solved": True, "timing": timing}}))
+    md = trace_markdown(folder)
+    assert "- attempt 1: 12.5 s, 180,000 tokens, solved: False" in md
+    assert "- attempt 2: 9.0 s, 150,000 tokens, solved: True" in md
