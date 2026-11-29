@@ -31,7 +31,9 @@ LOCAL_MAX_IMAGES = 12  # above this a local agent gets a warning, not an error
 
 class AgentCfg(_Model):
     kind: Literal["api", "local"]
-    provider: Literal["anthropic", "openai_compat"]
+    # anthropic: Claude; openai: OpenAI's own models (Responses API); openai_compat: any chat
+    # completions server (vLLM, llama.cpp, Ollama, ...)
+    provider: Literal["anthropic", "openai", "openai_compat"]
     model: str
     endpoint: str | None = None
     key_env: str | None = None
@@ -41,7 +43,7 @@ class AgentCfg(_Model):
     timeout_s: float | None = None  # per request; None means 120 for api, 600 for local
     max_tokens: int | None = None
     temperature: float | None = None  # openai_compat only
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # anthropic only
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # anthropic, openai
 
     @model_validator(mode="after")
     def _check(self) -> "AgentCfg":
@@ -178,8 +180,8 @@ class DaemonCfg(_Model):
 BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
     "claude": {"kind": "api", "provider": "anthropic", "model": "claude-opus-5-5",
                "key_env": "ANTHROPIC_API_KEY", "effort": "high", "max_images_in_context": 12},
-    "gpt": {"kind": "api", "provider": "openai_compat", "model": "gpt-6.2-astra",
-            "key_env": "OPENAI_API_KEY", "max_images_in_context": 12},
+    "gpt": {"kind": "api", "provider": "openai", "model": "gpt-6.2-astra",
+            "key_env": "OPENAI_API_KEY", "effort": "high", "max_images_in_context": 12},
 }
 
 

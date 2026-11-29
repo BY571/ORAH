@@ -120,8 +120,10 @@ def run_checks(name: str, cfg: AgentCfg, http_client: Any = None) -> list[Result
 
     def tools() -> tuple[bool, str]:
         tool = _AddTool()
-        ask = [Message(role="user", text="Use the add tool to add 2 and 3. Call the tool, do not "
-                                         "answer in text.")]
+        # "then reply with the result": a model that follows instructions literally (GPT-6.2)
+        # sends an empty reply after the tool result when told not to answer in text
+        ask = [Message(role="user", text="Use the add tool to add 2 and 3 (call the tool, do "
+                                         "not compute it yourself), then reply with the result.")]
         out = model.complete(ask, [tool])
         if not out.tool_calls:
             return False, (f"no tool call (replied {_short(out.text)!r}); the server needs tool "

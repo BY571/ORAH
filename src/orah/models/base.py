@@ -74,6 +74,10 @@ def make_model(cfg: AgentCfg, http_client: Any = None, name: str | None = None) 
         from orah.models.anthropic_model import AnthropicModel
 
         return AnthropicModel(cfg, http_client)
+    if cfg.provider == "openai":
+        from orah.models.openai_responses import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(cfg, http_client, name=name)
     from orah.models.openai_compat import OpenAICompatModel
 
     return OpenAICompatModel(cfg, http_client, name=name)
