@@ -25,6 +25,38 @@ DEFAULT_HEARTBEAT_TIMEOUT_S = 1.0
 MAX_HEARTBEAT_INTERVAL_S = 0.25
 
 
+# Moves of this process since the last `cell_move_summary()`: the code session prints the
+# summary after every cell, so a move that was not done is seen even if the code ignored it.
+_MOVES = {"total": 0, "unfinished": []}
+MAX_SUMMARY_REASONS = 3
+
+
+def _record(result: "MoveResult") -> "MoveResult":
+    _MOVES["total"] += 1
+    if result.status != "done" and len(_MOVES["unfinished"]) < 1000:
+        _MOVES["unfinished"].append((result.status, " ".join(str(result.reason).split())[:160]))
+    return result
+
+
+def cell_move_summary() -> str:
+    """One line on the moves since the last call that were not done ("" if all were), and
+    start counting again."""
+    total, bad = _MOVES["total"], _MOVES["unfinished"]
+    _MOVES["total"], _MOVES["unfinished"] = 0, []
+    if not bad:
+        return ""
+    groups: dict[tuple[str, str], int] = {}
+    for key in bad:
+        groups[key] = groups.get(key, 0) + 1
+    parts = [f"{st} x{n}" + (f" ({why})" if why else "")
+             for (st, why), n in list(groups.items())[:MAX_SUMMARY_REASONS]]
+    more = len(groups) - MAX_SUMMARY_REASONS
+    if more > 0:
+        parts.append(f"{more} other reasons")
+    return (f"[robot: {len(bad)} of {total} moves in this cell were not done: {'; '.join(parts)}. "
+            "A move that is not done did not reach its target; check .status]")
+
+
 class OrahError(Exception):
     """orahd is unreachable or answered with an error."""
 
@@ -283,16 +315,16 @@ class Robot(_Base):
 
     def _move(self, path: str, body: dict | None) -> MoveResult:
         if body is not None and not _all_finite(body):
-            return MoveResult("rejected", "non-finite value (nan or inf) in move arguments")
+            return _record(MoveResult("rejected", "non-finite value (nan or inf) in move arguments"))
         with self._heartbeats():
             data = self._json("POST", path, json=body)
         try:
-            return MoveResult(
+            return _record(MoveResult(
                 status=data["status"],
                 reason=data.get("reason", ""),
                 final_joints=data.get("final_joints", {}),
                 tip_xyz=data.get("tip_xyz"),
-            )
+            ))
         except (KeyError, TypeError, AttributeError):
             raise OrahError(f"orahd {path}: malformed move result {str(data)[:200]}") from None
 

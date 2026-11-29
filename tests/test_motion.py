@@ -809,3 +809,94 @@ def test_move_reports_the_joints_after_the_servos_came_to_rest(kin):
     assert res.status == "done"
     # read at once after the last write it would trail by about half the final step
     assert abs(res.final_joints["shoulder_pan"] - target["shoulder_pan"]) < 0.5
+
+
+# ---- closing the gap the servos leave under load ----------------------------------------
+
+class SaggingArm(FakeArm):
+    """The servos stop short of their goal by a fixed amount per joint (gravity), optionally
+    never past a hard stop; every goal written is kept."""
+
+    def __init__(self, sag, stop_at=None, **kw):
+        super().__init__(**kw)
+        self.sag, self.stop_at, self.writes = sag, stop_at or {}, []
+
+    def write_joints(self, joints):
+        super().write_joints(joints)
+        self.writes.append(dict(joints))
+
+    def _present(self):
+        out = super()._present()
+        for j, s in self.sag.items():
+            out[j] -= s
+        for j, hi in self.stop_at.items():
+            out[j] = min(out[j], hi)
+        return out
+
+
+def _sag_ctl(arm, kin, **cfg_over):
+    arm.connect()
+    cfg = _cfg(**cfg_over)
+    env = Envelope(cfg, kin, controller_limits(arm))
+    return MotionController(arm, env, kin, cfg, 5.0, tick_s=TICK), env
+
+
+def test_a_sagging_joint_is_brought_to_its_target(kin):
+    arm = SaggingArm({"shoulder_lift": 2.0, "elbow_flex": 1.5}, initial=HOME)
+    ctl, _ = _sag_ctl(arm, kin)
+    target = {**HOME, "shoulder_pan": 10.0}
+    res = ctl.move_joints(target)
+    assert res.status == "done"
+    for j in ("shoulder_pan", "shoulder_lift", "elbow_flex"):
+        assert abs(res.final_joints[j] - target[j]) <= 0.5, (j, res.final_joints[j])
+
+
+def test_the_extra_push_is_capped_and_never_touches_the_gripper(kin):
+    # shoulder_lift is held back by a hard stop 10 degrees short: the command goes at most
+    # CORRECT_MAX_DEG past the target, the gripper (sagging too) is never commanded past its goal
+    target = {**HOME, "shoulder_lift": -40.0, "gripper": 30.0}
+    arm = SaggingArm({"gripper": 5.0}, stop_at={"shoulder_lift": -50.0}, initial=HOME)
+    ctl, _ = _sag_ctl(arm, kin)
+    assert ctl.move_joints(target).status == "done"
+    lift = [w["shoulder_lift"] for w in arm.writes]
+    assert max(lift) == pytest.approx(target["shoulder_lift"] + 4.0)
+    assert all(w.get("gripper", 30.0) <= 30.0 for w in arm.writes)
+
+
+def test_a_correction_never_commands_a_pose_outside_the_envelope(kin):
+    """A target just inside the table limit, with joints that stop short in the direction
+    that raises the tip: the push down toward the table is shrunk or dropped, so no written
+    command is below the limit."""
+    sag = {"shoulder_lift": 3.0, "elbow_flex": 3.0}
+    arm = SaggingArm(sag, initial=HOME)
+    ctl, env = _sag_ctl(arm, kin)
+    start = kin.fk(HOME).xyz
+    lo = None
+    for z in np.arange(start[2], -0.2, -0.002):  # lowest reachable target inside the envelope
+        try:
+            j = kin.ik(Pose((start[0], start[1], float(z))), seed=HOME, limits=controller_limits(arm))
+        except Exception:  # noqa: BLE001
+            break
+        if env.violation(j)[0] > 0:
+            break
+        lo = j
+    assert lo is not None
+    assert env.violation({j: lo[j] + sag.get(j, 0.0) for j in lo})[0] > 0  # a full push would
+    ctl.move_joints(lo)
+    assert all(env.violation({**HOME, **w})[0] <= 0 for w in arm.writes)
+
+
+def test_a_stop_during_the_correction_is_reported(kin):
+    arm = SaggingArm({"shoulder_lift": 3.0}, initial=HOME)
+    ctl, _ = _sag_ctl(arm, kin)
+    orig = ctl._settle
+    calls = []
+
+    def settle_then_stop(last):
+        calls.append(1)
+        if len(calls) == 2:  # the settle after the first correction ramp
+            ctl.stop()
+        return orig(last)
+
+    ctl._settle = settle_then_stop
+    assert ctl.move_joints({**HOME, "shoulder_pan": 5.0}).status == "stopped"

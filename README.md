@@ -51,7 +51,7 @@ In the dashboard pick the model, press **Baseline**, then **Start run**. The bas
   print(robot.home().status)
   ```
 
-  Every move returns `done`, `rejected` (with a reason), `stopped`, `watchdog` or `error`. A move returns once the servos have come to rest (at most 1 s after its last waypoint), so its final joints and tip are where the arm stopped.
+  Every move returns `done`, `rejected` (with a reason), `stopped`, `watchdog` or `error`. A move returns once the servos have come to rest (at most 1 s after its last waypoint), so its final joints and tip are where the arm stopped. Under load the servos stop a degree or two short of their goal; after settling, each arm joint still off by more than 0.5° is commanded past its target by that error (at most 4°, twice, never the gripper, and only with commands inside the safety envelope). In agent code, a cell whose moves were not all `done` ends with a line saying how many and why.
 </details>
 
 ## How a run works

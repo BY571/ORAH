@@ -93,6 +93,15 @@ import builtins as _orah_builtins
 for _orah_name in ("robot", "cams", "show", "np", "cv2"):
     setattr(_orah_builtins, _orah_name, globals()[_orah_name])
 del _orah_builtins, _orah_name
+
+
+# after every cell: one line on the moves that were not done, even if the code ignored them
+def _orah_after_cell(_result=None):
+    from orah.sdk import cell_move_summary
+    line = cell_move_summary()
+    if line:
+        print(line)
+get_ipython().events.register("post_run_cell", _orah_after_cell)
 '''
 
 # Drop the cached skill package so saved and overwritten skills import fresh.

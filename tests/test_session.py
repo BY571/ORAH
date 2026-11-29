@@ -147,7 +147,7 @@ def test_operator_stop_is_not_auto_resumed(live_daemon, session):
     url, app = live_daemon
     httpx.post(f"{url}/stop")
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
-    assert r.stdout.strip() == "stopped"  # the latch refuses the move
+    assert r.stdout.splitlines()[0] == "stopped"  # the latch refuses the move
     assert app.state.ctl.stop_latched
 
 
@@ -262,7 +262,7 @@ def test_operator_stop_after_timeout_is_not_cleared(live_daemon, session):
     assert session.run("while True: pass", timeout_s=0.5).timed_out
     httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
-    assert r.stdout.strip() == "stopped"
+    assert r.stdout.splitlines()[0] == "stopped"
     assert "the operator stopped the arm; the operator must resume the arm" in r.error
     assert app.state.ctl.stop_latched
 
@@ -272,7 +272,7 @@ def test_operator_relax_after_timeout_keeps_torque_off(live_daemon, session):
     assert session.run("while True: pass", timeout_s=0.5).timed_out
     httpx.post(f"{url}/relax", headers={"X-Orah-Client": "cli"})
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
-    assert r.stdout.strip() == "stopped"
+    assert r.stdout.splitlines()[0] == "stopped"
     assert app.state.ctl.state()["torque"] is False
     assert app.state.arm.read_joints()["shoulder_pan"] == pytest.approx(0.0, abs=0.01)
 
@@ -282,7 +282,7 @@ def test_timeout_while_operator_latched_does_not_resume(live_daemon, session):
     httpx.post(f"{url}/stop", headers={"X-Orah-Client": "cli"})
     assert session.run("while True: pass", timeout_s=0.5).timed_out
     r = session.run("print(robot.move_joints(shoulder_pan=5.0).status)")
-    assert r.stdout.strip() == "stopped"
+    assert r.stdout.splitlines()[0] == "stopped"
     assert app.state.ctl.stop_latched
 
 
@@ -482,3 +482,14 @@ def test_kernel_stdout_goes_to_stderr_not_parent_stdout(live_daemon, data_dir):
                        timeout=60, check=False)
     assert "LEAK_Y" not in p.stdout
     assert "LEAK_Y" in p.stderr
+
+
+def test_a_cell_says_when_its_moves_were_not_done(session):
+    # the code ignores the result; the cell output still says the move was rejected and why
+    r = session.run("robot.move_joints(shoulder_pan=5000.0)\nrobot.move_joints(shoulder_pan=1.0)\nprint('end')")
+    assert r.error is None, r.error
+    assert "end" in r.stdout
+    assert "[robot: 1 of 2 moves in this cell were not done: rejected x1 (" in r.stdout
+    assert "outside limits" in r.stdout
+    r = session.run("print(robot.move_joints(shoulder_pan=2.0).status)")
+    assert r.stdout.strip() == "done"  # counted per cell: nothing carried over

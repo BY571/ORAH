@@ -47,6 +47,13 @@ MIN_SPEED_SCALE = 0.05
 SETTLE_MAX_S = 1.0  # longest wait for the servos to come to rest after a move
 SETTLE_POLL_S = 0.05
 SETTLE_STILL_DEG = 0.2  # largest arm joint change between two polls that counts as at rest
+# Under load (gravity) the servos stop short of their goal by a degree or a few, which at the
+# tip is a centimetre. After a move settles, each arm joint still off by more than
+# CORRECT_MIN_DEG is commanded past its target by that error, at most CORRECT_MAX_DEG in total
+# and CORRECT_PASSES times, and only with commands that stay inside the safety envelope.
+CORRECT_MIN_DEG = 0.5
+CORRECT_MAX_DEG = 4.0
+CORRECT_PASSES = 2
 STOP_WAIT_S = 2.0  # how long stop() waits for a running move to halt
 # Clients that run agent code: they may resume only their own stop (by stop_id), never a
 # latch someone else set (R31).
@@ -443,7 +450,64 @@ class MotionController:
                 self.arm.write_joints(wp)
             last = self._last_written = wp
             self._cmd_gripper = wp.get("gripper", self._cmd_gripper)
-        return self._settle(last)
+        status = self._settle(last)
+        if status == "done" and last is not None:
+            status = self._correct(last)
+        return status
+
+    def _correct(self, target: dict[str, float]) -> Status:
+        """Close the gap the servos leave under load (see CORRECT_MIN_DEG). The gripper is
+        never corrected: a grasp is supposed to stop short. A correction whose command would
+        leave the envelope is halved until it fits, or dropped; so is every correction of a
+        move that ended outside the envelope (a recovery path)."""
+        if self.envelope.violation(target)[0] > 0:
+            return "done"
+        offset = {j: 0.0 for j in target if j != "gripper"}
+        for _ in range(CORRECT_PASSES):
+            with self._io:
+                now = self.arm.read_joints()
+            err = {j: target[j] - now[j] for j in offset if j in now}
+            if not any(abs(e) > CORRECT_MIN_DEG for e in err.values()):
+                break
+            for j, e in err.items():
+                if abs(e) > CORRECT_MIN_DEG:
+                    offset[j] = max(-CORRECT_MAX_DEG, min(CORRECT_MAX_DEG, offset[j] + e))
+            cmd = None
+            for shrink in (1.0, 0.5, 0.25):
+                trial = dict(target)
+                for j, o in offset.items():
+                    lo, hi = self.limits.get(j, (-math.inf, math.inf))
+                    trial[j] = max(lo, min(hi, target[j] + o * shrink))
+                if self.envelope.violation(trial)[0] <= 0:
+                    cmd = trial
+                    break
+            if cmd is None:
+                break
+            status = self._ramp(self._last_written or target, cmd)
+            if status is not None:
+                return status
+            status = self._settle(cmd)
+            if status != "done":
+                return status
+        return "done"
+
+    def _ramp(self, start: dict[str, float], goal: dict[str, float]) -> Status | None:
+        """Write `goal` in steps no faster than max_joint_speed_dps; a stop or a lost
+        heartbeat holds where the ramp got to and returns its status."""
+        step = self.cfg.max_joint_speed_dps * self.tick_s
+        span = max(abs(goal[j] - start.get(j, goal[j])) for j in goal)
+        n = max(1, math.ceil(span / step))
+        for i in range(1, n + 1):
+            self._stop.wait(self.tick_s)
+            status = self._interrupted()
+            if status is not None:
+                self._hold(self._last_written)
+                return status
+            wp = {j: start.get(j, goal[j]) + (goal[j] - start.get(j, goal[j])) * i / n for j in goal}
+            with self._io:
+                self.arm.write_joints(wp)
+            self._last_written = wp
+        return None
 
     def _settle(self, last: dict[str, float] | None) -> Status:
         """After the last waypoint the servos are still catching up: wait until the arm joints
