@@ -99,6 +99,37 @@ def doctor(config: Path | None = ConfigOpt) -> None:
 
 model_app = typer.Typer(help="List, pick and check the models agents use.", no_args_is_help=True)
 app.add_typer(model_app, name="model")
+library_app = typer.Typer(help="List and load saved libraries (skills, notes and the last "
+                               "plan).", no_args_is_help=True)
+app.add_typer(library_app, name="library")
+
+
+@library_app.command("list")
+def library_list() -> None:
+    """The current library and the archived ones, newest first."""
+    from orah.library import list_libraries
+
+    rows = list_libraries()
+    if not rows:
+        typer.echo("no libraries yet")
+        return
+    typer.echo(f"{'folder':28} {'name':20} {'skills':>6} {'notes':>6}  plan")
+    for r in rows:
+        typer.echo(f"{r['folder']:28} {r['name'] or '-':20} {r['skills']:>6} {r['notes']:>6}  "
+                   f"{'yes' if r['plan'] else 'no'}")
+
+
+@library_app.command("load")
+def library_load(which: str = typer.Argument(..., help="An archive's name or folder.")) -> None:
+    """Make an archived library the current one (the current one is archived first; the
+    archive is copied, not moved). Stop `orah run` first."""
+    from orah.library import load_library
+
+    try:
+        load_library(which, say=typer.echo)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
 
 
 @model_app.command("list")
@@ -511,17 +542,30 @@ def run(
     library: str = typer.Option("ask", "--library",
                                 help="reuse the saved skills and notes, start fresh (the old "
                                      "library is archived, not deleted), or ask."),
+    library_name_: str | None = typer.Option(
+        None, "--library-name", help="Name the library this run uses (shown by `orah library "
+                                     "list`, kept on its archive, used by `orah library load`)."),
     max_tokens: str | None = MaxTokensOpt,
     config: Path | None = ConfigOpt,
 ) -> None:
     """Start ORAH: the daemon (arm and cameras), the dashboard, and open it in the browser.
     Ctrl+C stops everything and leaves the arm holding its pose."""
-    from orah.library import choose_library
+    from orah import paths
+    from orah.library import check_library_name, choose_library, set_library_name
 
     if library not in ("ask", "reuse", "fresh"):
         typer.echo("--library must be reuse, fresh or ask")
         raise typer.Exit(2)
+    if library_name_ is not None:
+        try:
+            check_library_name(library_name_)
+        except ValueError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(2) from None
     choose_library(library, ask=lambda q: typer.prompt(q, default="y"), say=typer.echo)
+    if library_name_ is not None:
+        set_library_name(paths.library_dir(), library_name_)
+        typer.echo(f"library name: {library_name_}")
     dashboard(agent=agent, critic_agent=critic_agent, max_steps=max_steps,
               explore_steps=explore_steps, host=host, port=port, max_tokens=max_tokens,
               config=config)

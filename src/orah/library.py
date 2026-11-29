@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Literal
 
 _NOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
+PLAN_FILE = "plan.md"  # the latest request_inference plan
+META_FILE = "library.json"  # {"name": ...}, set with `orah run --library-name`
 
 
 @dataclass
@@ -142,6 +144,18 @@ class Library:
         self._store(index)
         return Entry("note", name, "", list(tags), text, uses)
 
+    def save_plan(self, plan: str) -> None:
+        """Keep the agent's latest inference plan with the library, so an inference only
+        run (and a library loaded later) starts from it."""
+        _atomic_write(self.root / PLAN_FILE, plan)
+
+    def last_plan(self) -> str | None:
+        try:
+            text = (self.root / PLAN_FILE).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return text if text.strip() else None
+
     def record_use(self, name: str, run_id: str, solved: bool | None) -> None:
         index = self._load()
         if name not in index:
@@ -190,13 +204,83 @@ def library_counts(root: Path) -> tuple[int, int]:
     return kinds.count("skill"), kinds.count("note")
 
 
+def check_library_name(name: str) -> str:
+    if not _NOTE_NAME.match(name or ""):
+        raise ValueError(f"library name {name!r}: use letters, digits, _ and -")
+    return name
+
+
+def library_name(root: Path) -> str | None:
+    try:
+        name = json.loads((Path(root) / META_FILE).read_text(encoding="utf-8")).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return name if isinstance(name, str) and name else None
+
+
+def set_library_name(root: Path, name: str) -> None:
+    _atomic_write(Path(root) / META_FILE, json.dumps({"name": check_library_name(name)}))
+
+
+def _archive(root: Path) -> Path:
+    """Move the library at `root` to library-archive/<time>[-<name>]; never deletes."""
+    import datetime
+    import shutil
+
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = library_name(root)
+    archive = root.parent / "library-archive" / (f"{stamp}-{name}" if name else stamp)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(root), str(archive))
+    return archive
+
+
+def list_libraries(root: Path | None = None) -> list[dict]:
+    """The current library and every archive, newest archive first: folder, name, counts,
+    whether a plan is kept."""
+    from orah import paths
+
+    root = Path(root) if root is not None else paths.library_dir()
+    rows = []
+    archives = root.parent / "library-archive"
+    dirs = sorted((d for d in archives.iterdir() if d.is_dir()), reverse=True) \
+        if archives.is_dir() else []
+    for d, current in [(root, True), *((d, False) for d in dirs)]:
+        if current and not d.exists():
+            continue
+        skills, notes = library_counts(d)
+        rows.append({"folder": "current" if current else d.name, "path": d,
+                     "name": library_name(d), "skills": skills, "notes": notes,
+                     "plan": (d / PLAN_FILE).is_file()})
+    return rows
+
+
+def load_library(which: str, say=print, root: Path | None = None) -> Path:
+    """Copy an archived library (by its name or folder) in as the current one; the current
+    library is archived first. The archive itself is kept. Returns the source."""
+    import shutil
+
+    from orah import paths
+
+    root = Path(root) if root is not None else paths.library_dir()
+    rows = [r for r in list_libraries(root) if r["folder"] != "current"]
+    hits = [r for r in rows if which in (r["folder"], r["name"])]
+    if not hits:
+        raise ValueError(f"no archived library named {which!r}; see `orah library list`")
+    src = hits[0]["path"]  # newest first: a reused name picks the latest
+    if root.exists():
+        say(f"archived the current library to {_archive(root)}")
+    shutil.copytree(src, root)
+    skills, notes = library_counts(root)
+    say(f"loaded {src.name}: {skills} skills, {notes} notes"
+        + (", with its plan" if (root / PLAN_FILE).is_file() else ", no plan"))
+    return src
+
+
 def choose_library(mode: str, ask=None, say=print, root: Path | None = None) -> Path | None:
     """Reuse the saved library or start fresh. Fresh moves the old one to
     `library-archive/<time>` (never deletes it). `mode` "ask" asks only when there is something
     to reuse. Returns the archive path when one was made."""
-    import datetime
-    import shutil
-
     from orah import paths
 
     root = Path(root) if root is not None else paths.library_dir()
@@ -211,9 +295,6 @@ def choose_library(mode: str, ask=None, say=print, root: Path | None = None) -> 
     if mode == "reuse":
         say(f"reusing the library: {skills} skills, {notes} notes")
         return None
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    archive = root.parent / "library-archive" / stamp
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(root), str(archive))
+    archive = _archive(root)
     say(f"starting with an empty library; the old one is in {archive}")
     return archive

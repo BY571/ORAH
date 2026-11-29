@@ -348,6 +348,7 @@ function setPhase(phase) {
   $("end").disabled = !run.task || run.closed || run.ending;
   $("start").disabled = !!run.task && !run.closed;
   $("agent").disabled = !!run.task && !run.closed;
+  $("mode").disabled = !!run.task && !run.closed;
   const on = !!run.task && !run.closed;
   $("say").disabled = !on; $("say-send").disabled = !on;
   const tr = $("trace");
@@ -641,7 +642,8 @@ $("task-form").onsubmit = async (e) => {
   e.preventDefault();
   const task = $("task").value.trim();
   if (!task) { flash("type a task first"); return; }
-  const res = await post("/api/runs", { task, judge: $("judge").value, agent: $("agent").value || null },
+  const res = await post("/api/runs", { task, judge: $("judge").value, agent: $("agent").value || null,
+                                        mode: $("mode").value },
                          "run started");
   if (res) {
     historyTask = res.task;

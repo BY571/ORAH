@@ -44,6 +44,9 @@ __all__ = [
     "drop_env_for",
 ]
 
+RUN_MODES = ("explore", "inference")
+NO_PLAN = ("No plan was saved with this library. Read the notes and use the saved skills to "
+           "solve the task.")
 PHASES = ("explore", "awaiting_acceptance", "inference", "judging", "paused", "done")
 JUDGE_MODES = ("human", "critic", "both")
 ENDED_BY_OPERATOR = "ended by the operator"
@@ -342,7 +345,12 @@ class RunEngine:
             except Exception as err:  # noqa: BLE001 - best effort; the run still ends
                 _warn(f"cancel: could not {name}: {type(err).__name__} {err}")
 
-    def run(self, task: str) -> RunResult:
+    def run(self, task: str, mode: str = "explore") -> RunResult:
+        """`mode` "explore" explores and requests attempts (the usual run); "inference" skips
+        exploring: one attempt from the saved library and its last plan, then the verdict."""
+        if mode not in RUN_MODES:
+            raise ValueError(f"mode must be one of {RUN_MODES}, got {mode!r}")
+        self.mode = mode
         try:
             return self._run_once(task)
         finally:
@@ -390,6 +398,13 @@ class RunEngine:
     def _run(self) -> tuple[bool | None, str]:
         tools = [self._wrap(t) for t in self.tools_factory(self.run_id)]
         self.tools = tools
+        if getattr(self, "mode", "explore") == "inference":
+            attempt = self._attempt(self.library.last_plan() or NO_PLAN)
+            v = attempt.verdict
+            if v.get("solved") is True:
+                return True, "solved in an inference only attempt"
+            return v.get("solved"), ("inference only attempt judged not solved: "
+                                     f"{v.get('note') or v.get('reasons') or 'no reasons given'}")
         explore_tools = [*tools, REQUEST_INFERENCE]
         hits = self.library.search(self.task, k=5)
         loop = self._loop(explore_tools, "transcript.jsonl",
@@ -407,6 +422,7 @@ class RunEngine:
             if not isinstance(plan, str) or not plan.strip():
                 loop.answer(out, "error: plan must be a non-empty string")
                 continue
+            self.library.save_plan(plan)  # an inference only run starts from the latest plan
             if self.first_request_s is None:
                 self.first_request_s = self.timers.current_explore()
             self._emit("inference_requested", {"plan": plan})

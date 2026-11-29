@@ -36,12 +36,14 @@ from orah import paths
 from orah.agent.engine import (
     ENDED_BY_OPERATOR,
     JUDGE_MODES,
+    RUN_MODES,
     STEP_LIMIT_REASON,
     Event,
     RunRefused,
 )
 from orah.agent.tasks import resolve_task
 from orah.config import OrahConfig
+from orah.library import library_counts
 from orah.netguard import LOOPBACK_HOSTS, host_name, is_loopback
 
 STATIC = Path(__file__).parent / "static"
@@ -164,6 +166,7 @@ class RunBody(BaseModel):
     task: str
     judge: str = "human"
     agent: str | None = None  # an agent from the config; None is the dashboard's default
+    mode: str = "explore"  # or "inference": one attempt from the saved library and plan
 
 
 class SeqBody(BaseModel):
@@ -271,7 +274,8 @@ class _Desk:
 
     # ---- run -----------------------------------------------------------------------------
 
-    def start(self, task: str, judge: str, agent: str | None = None) -> None:
+    def start(self, task: str, judge: str, agent: str | None = None,
+              mode: str = "explore") -> None:
         with self.lock:
             if self.info["running"]:
                 raise HTTPException(409, "a run is already in progress; end it first")
@@ -283,12 +287,12 @@ class _Desk:
             self._engine_closed = False
             self.gate = DashboardGate()
             self.info = {"running": True, "ending": False, "task": task, "judge": judge,
-                         "agent": agent, "run_id": None, "phase": "starting"}
+                         "agent": agent, "mode": mode, "run_id": None, "phase": "starting"}
             gate = self.gate
             self.run_seq0 = self.seq + 1
             self._append_locked(time.time(), "starting", "run",
-                                {"task": task, "judge": judge, "agent": agent})
-        self.thread = threading.Thread(target=self._work, args=(task, judge, gate, agent),
+                                {"task": task, "judge": judge, "agent": agent, "mode": mode})
+        self.thread = threading.Thread(target=self._work, args=(task, judge, gate, agent, mode),
                                        name="orah-dashboard-run", daemon=True)
         self.thread.start()
 
@@ -306,7 +310,8 @@ class _Desk:
             except Exception as exc:  # noqa: BLE001
                 self.local("error", {"message": f"cleanup failed: {exc}"})
 
-    def _work(self, task: str, judge: str, gate: DashboardGate, agent: str | None = None) -> None:
+    def _work(self, task: str, judge: str, gate: DashboardGate, agent: str | None = None,
+              mode: str = "explore") -> None:
         engine = None
         try:
             engine = self.factory(gate, self.on_event, judge, agent=agent)
@@ -315,7 +320,7 @@ class _Desk:
                 ending = self.info["ending"]
             if ending:  # End pressed while the engine was being built
                 engine.cancel(halt=self.operator.stop)
-            engine.run(task)
+            engine.run(task, mode=mode)
         except RunRefused as exc:
             self.local("error", {"message": str(exc)})
         except Exception as exc:  # noqa: BLE001 - shown on the page; the server keeps serving
@@ -593,14 +598,20 @@ def create_dashboard(
             if a.kind == "api" and not os.environ.get(a.key_env or ""):
                 raise HTTPException(400, f"agent {body.agent} needs {a.key_env}: add it to .env "
                                          "(see .env.example) and restart orah run")
+        if body.mode not in RUN_MODES:
+            raise HTTPException(400, f"mode must be one of {', '.join(RUN_MODES)}")
+        if body.mode == "inference" and sum(library_counts(paths.library_dir())) == 0:
+            raise HTTPException(400, "inference mode needs a library: the current one is "
+                                     "empty (explore first, or `orah library load <name>`)")
         if desk.info["running"]:
             raise HTTPException(409, "a run is already in progress; end it first")
         latched, st = arm_latched()
         if latched:
             raise HTTPException(409, f"the arm is stopped (by {st.get('latched_by') or 'unknown'})"
                                      "; press Resume, then start the run")
-        desk.start(task, body.judge, body.agent)
-        return {"task": task, "judge": body.judge, "agent": body.agent or agent or cfg.default_agent}
+        desk.start(task, body.judge, body.agent, body.mode)
+        return {"task": task, "judge": body.judge, "mode": body.mode,
+                "agent": body.agent or agent or cfg.default_agent}
 
     @app.get("/api/events")
     def events(request: Request) -> StreamingResponse:

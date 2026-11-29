@@ -1,6 +1,16 @@
 import json
 
-from orah.library import Library, choose_library, library_counts
+import pytest
+
+from orah.library import (
+    Library,
+    choose_library,
+    library_counts,
+    library_name,
+    list_libraries,
+    load_library,
+    set_library_name,
+)
 from orah.trace import trace_markdown
 
 
@@ -56,3 +66,62 @@ def test_nothing_to_ask_without_a_library(tmp_path):
     asked = []
     choose_library("ask", ask=asked.append, root=tmp_path / "library", say=lambda s: None)
     assert asked == []
+
+
+def _quiet(s):
+    pass
+
+
+def test_a_named_library_is_archived_under_its_name_and_loads_back(tmp_path):
+    root = tmp_path / "library"
+    lib = Library(root)
+    lib.save_skill("grab", "def grab():\n    pass\n", "grab it", [], None)
+    lib.save_plan("call grab")
+    set_library_name(root, "opus-grasp")
+    archive = choose_library("fresh", root=root, say=_quiet)
+    assert archive.name.endswith("-opus-grasp")
+    Library(root).save_note("other", "a later run", [], run_id="r")  # the next run's library
+    rows = list_libraries(root)
+    assert [r["folder"] for r in rows] == ["current", archive.name]
+    assert (rows[1]["name"], rows[1]["skills"], rows[1]["plan"]) == ("opus-grasp", 1, True)
+    load_library("opus-grasp", root=root, say=_quiet)
+    assert library_counts(root) == (1, 0) and Library(root).last_plan() == "call grab"
+    assert archive.is_dir()  # loading copies: the archive stays
+    later = [r for r in list_libraries(root) if r["notes"] == 1 and r["folder"] != "current"]
+    assert len(later) == 1  # the library it replaced was archived, not lost
+
+
+def test_loading_an_unknown_library_changes_nothing(tmp_path):
+    root = tmp_path / "library"
+    Library(root).save_skill("grab", "def grab():\n    pass\n", "grab it", [], None)
+    choose_library("fresh", root=root, say=_quiet)  # an archive with another name exists
+    Library(root).save_note("n", "text", [], run_id="r")
+    with pytest.raises(ValueError, match="orah library list"):
+        load_library("nope", root=root, say=_quiet)
+    assert library_counts(root) == (0, 1)
+
+
+@pytest.mark.parametrize("bad", ["", "a b", "../x", "-x"])
+def test_library_names_are_checked(tmp_path, bad):
+    with pytest.raises(ValueError):
+        set_library_name(tmp_path, bad)
+    assert library_name(tmp_path) is None
+
+
+def test_library_cli_lists_and_loads(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from orah.cli import app
+
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path))
+    root = tmp_path / "library"
+    Library(root).save_note("n", "text", [], run_id="r")
+    set_library_name(root, "first")
+    choose_library("fresh", root=root, say=_quiet)
+    runner = CliRunner()
+    out = runner.invoke(app, ["library", "list"])
+    assert out.exit_code == 0 and "first" in out.output
+    out = runner.invoke(app, ["library", "load", "first"])
+    assert out.exit_code == 0, out.output
+    assert library_counts(root) == (0, 1) and library_name(root) == "first"
+    assert runner.invoke(app, ["library", "load", "nope"]).exit_code == 1

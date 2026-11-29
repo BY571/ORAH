@@ -57,6 +57,12 @@
           <label class="judge-pick">model
             <select id="agent" title="the model for the next run"></select>
           </label>
+          <label class="judge-pick">mode
+            <select id="mode" title="explore: work it out and request attempts. inference: one attempt from the saved library and its last plan">
+              <option value="explore">explore</option>
+              <option value="inference">inference</option>
+            </select>
+          </label>
           <button type="submit" id="start" class="primary">Start run</button>
         </div>
       </form>

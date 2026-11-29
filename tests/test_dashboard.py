@@ -62,8 +62,9 @@ class ScriptedEngine:
             self.phase = data["phase"]
         self.on_event(Event(time.time(), self.phase, kind, data))
 
-    def run(self, task):
+    def run(self, task, mode="explore"):
         self.tasks.append(task)
+        self.mode = mode
         self.script(self)
 
     # the engine's order: the opening event first, then the gate wait
@@ -190,7 +191,8 @@ def test_start_run_and_stream_events(tmp_path):
     evs = read_events(client)
     kinds = [e["kind"] for e in evs]
     assert kinds[0] == "run"
-    assert evs[0]["data"] == {"task": "pick up the green cube", "judge": "both", "agent": None}
+    assert evs[0]["data"] == {"task": "pick up the green cube", "judge": "both", "agent": None,
+                                 "mode": "explore"}
     assert kinds[1:] == ["phase", "timer", "assistant_text", "tool_result", "phase", "closed"]
     tr = evs[4]
     assert tr["run_id"] == "20261127-120000-abcdef"
@@ -1062,5 +1064,28 @@ def test_an_unknown_agent_or_one_without_its_key_is_refused(tmp_path, monkeypatc
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     client, engines = make(tmp_path, lambda e: None)
     r = client.post("/api/runs", json={"task": "baseline", "agent": agent}, headers=OWN)
+    assert r.status_code == 400 and word in r.json()["detail"]
+    assert engines == []
+
+
+# ---- the mode picker -----------------------------------------------------------------------
+
+def test_an_inference_run_starts_in_inference_mode(tmp_path, monkeypatch):
+    from orah.library import Library
+
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path / "data"))
+    Library(tmp_path / "data" / "library").save_note("n", "facts", [], run_id="r")
+    client, engines = make(tmp_path, lambda e: None)
+    r = client.post("/api/runs", json={"task": "baseline", "mode": "inference"}, headers=OWN)
+    assert r.status_code == 200 and r.json()["mode"] == "inference"
+    wait_idle(client)
+    assert engines[0].mode == "inference"
+
+
+@pytest.mark.parametrize("mode, word", [("dream", "mode must be"), ("inference", "library")])
+def test_a_bad_mode_or_inference_on_an_empty_library_is_refused(tmp_path, monkeypatch, mode, word):
+    monkeypatch.setenv("ORAH_DATA_DIR", str(tmp_path / "data"))  # no library there
+    client, engines = make(tmp_path, lambda e: None)
+    r = client.post("/api/runs", json={"task": "baseline", "mode": mode}, headers=OWN)
     assert r.status_code == 400 and word in r.json()["detail"]
     assert engines == []

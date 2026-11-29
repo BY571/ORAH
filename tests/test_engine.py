@@ -865,3 +865,46 @@ def test_max_tokens_parses_k_and_m():
     assert parse_tokens("2000") == 2000 and parse_tokens(None) is None and parse_tokens("0") is None
     with pytest.raises(Exception, match="500k"):
         parse_tokens("ten")
+
+
+# ---- inference only runs ------------------------------------------------------------------
+
+def test_request_inference_keeps_the_plan_with_the_library(env):
+    eng, _m, _g = env.build(
+        [say("", ("request_inference", {"plan": "p1"})),
+         say("", ("request_inference", {"plan": "call pick_place"})),
+         say("", ("finish", {"summary": "done"}))],
+        {"accept": [("reject", "not yet"), ("accept", None)], "verdicts": [SOLVED]})
+    eng.run(TASK)
+    assert env.lib.last_plan() == "call pick_place"  # the latest one
+
+
+def test_inference_mode_runs_one_attempt_from_the_saved_plan(env):
+    env.lib.save_plan("call pick_place")
+    eng, model, gate = env.build(
+        [say("", ("run_python", USE_SKILL)), say("", ("finish", {"summary": "placed"}))],
+        {"verdicts": [SOLVED]})
+    res = eng.run(TASK, mode="inference")
+    assert flow(env.events) == ["inference", "judging", "verdict", "done"]  # no explore
+    assert res.solved is True and len(res.attempts) == 1
+    assert gate.plans == []  # nobody had to accept anything
+    system = model.calls[0][0][0].text
+    assert "call pick_place" in system and "inference attempt" in system
+    assert "request_inference" not in model.calls[0][1]
+    assert not (res.folder / "transcript.jsonl").exists()
+    assert (res.folder / "transcript-attempt-1.jsonl").is_file()
+
+
+def test_inference_mode_without_a_plan_still_runs_and_a_failure_ends_the_run(env):
+    eng, model, _g = env.build([say("", ("finish", {"summary": "missed"}))],
+                               {"verdicts": [FAILED]})
+    res = eng.run(TASK, mode="inference")
+    assert "No plan was saved" in model.calls[0][0][0].text
+    assert res.solved is False and len(res.attempts) == 1  # no going back to explore
+    assert res.attempts[0].verdict["note"] == "cube missed the bin"
+
+
+def test_unknown_run_mode_is_refused(env):
+    eng, _m, _g = env.build([], {})
+    with pytest.raises(ValueError, match="mode"):
+        eng.run(TASK, mode="dream")
