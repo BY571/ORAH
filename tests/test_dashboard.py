@@ -94,8 +94,9 @@ def make(tmp_path, script, operator=None, cfg=None, **kw):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         e = ScriptedEngine(gate, on_event, judge, script)
+        e.agent = agent
         engines.append(e)
         return e
 
@@ -189,7 +190,7 @@ def test_start_run_and_stream_events(tmp_path):
     evs = read_events(client)
     kinds = [e["kind"] for e in evs]
     assert kinds[0] == "run"
-    assert evs[0]["data"] == {"task": "pick up the green cube", "judge": "both"}
+    assert evs[0]["data"] == {"task": "pick up the green cube", "judge": "both", "agent": None}
     assert kinds[1:] == ["phase", "timer", "assistant_text", "tool_result", "phase", "closed"]
     tr = evs[4]
     assert tr["run_id"] == "20261127-120000-abcdef"
@@ -314,7 +315,7 @@ def test_stop_and_resume_proxy_as_operator(live_daemon, tmp_path):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         engines.append(ScriptedEngine(gate, on_event, judge, script))
         return engines[-1]
 
@@ -613,7 +614,7 @@ def test_server_exit_with_open_stream_ends_hung_run(tmp_path):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         engines.append(ScriptedEngine(gate, on_event, judge, script))
         return engines[-1]
 
@@ -687,7 +688,7 @@ def test_server_exit_stops_the_arm_without_waiting_for_the_engine(tmp_path):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         engines.append(ScriptedEngine(gate, on_event, judge, script))
         return engines[-1]
 
@@ -950,7 +951,7 @@ def test_move_home_is_refused_during_a_run(tmp_path):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         engines.append(ScriptedEngine(gate, on_event, judge, script))
         return engines[-1]
 
@@ -1016,7 +1017,7 @@ def test_say_queues_a_message_for_the_running_engine(tmp_path):
 
     engines = []
 
-    def factory(gate, on_event, judge):
+    def factory(gate, on_event, judge, agent=None):
         eng = ScriptedEngine(gate, on_event, judge, script)
         eng.said = []
         eng.say = eng.said.append
@@ -1032,3 +1033,34 @@ def test_say_queues_a_message_for_the_running_engine(tmp_path):
         assert client.post("/api/say", json={"text": "  "}, headers=OWN).status_code == 400
         assert client.post("/api/say", json={"text": "use the wrist camera"}, headers=OWN).status_code == 200
         assert engines[0].said == ["use the wrist camera"]
+
+
+# ---- the model picker ------------------------------------------------------------------
+
+def test_agents_lists_the_config_and_built_in_models_with_their_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("K", "secret")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    client, _ = make(tmp_path, lambda e: None)
+    d = client.get("/api/agents").json()
+    rows = {r["name"]: r for r in d["agents"]}
+    assert d["default"] == "a" and {"a", "claude", "gpt"} <= set(rows)
+    assert rows["a"]["ready"] and not rows["claude"]["ready"]
+    assert rows["claude"]["key_env"] == "ANTHROPIC_API_KEY"
+
+
+def test_the_picked_agent_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk")
+    client, engines = make(tmp_path, lambda e: None)
+    r = client.post("/api/runs", json={"task": "baseline", "agent": "claude"}, headers=OWN)
+    assert r.status_code == 200 and r.json()["agent"] == "claude"
+    wait_idle(client)
+    assert engines[0].agent == "claude"
+
+
+@pytest.mark.parametrize("agent, word", [("nope", "unknown agent"), ("gpt", "OPENAI_API_KEY")])
+def test_an_unknown_agent_or_one_without_its_key_is_refused(tmp_path, monkeypatch, agent, word):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    client, engines = make(tmp_path, lambda e: None)
+    r = client.post("/api/runs", json={"task": "baseline", "agent": agent}, headers=OWN)
+    assert r.status_code == 400 and word in r.json()["detail"]
+    assert engines == []

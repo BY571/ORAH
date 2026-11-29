@@ -3,7 +3,7 @@ agents:
   claude:
     kind: api
     provider: anthropic
-    model: claude-sonnet-4-5          # any Anthropic model id
+    model: claude-opus-5-5            # any Anthropic model id
     key_env: ANTHROPIC_API_KEY
   qwen-spark:                        # any OpenAI compatible server, see recipes/README.md
     kind: local

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 import threading
@@ -162,6 +163,7 @@ class SayBody(BaseModel):
 class RunBody(BaseModel):
     task: str
     judge: str = "human"
+    agent: str | None = None  # an agent from the config; None is the dashboard's default
 
 
 class SeqBody(BaseModel):
@@ -269,7 +271,7 @@ class _Desk:
 
     # ---- run -----------------------------------------------------------------------------
 
-    def start(self, task: str, judge: str) -> None:
+    def start(self, task: str, judge: str, agent: str | None = None) -> None:
         with self.lock:
             if self.info["running"]:
                 raise HTTPException(409, "a run is already in progress; end it first")
@@ -281,11 +283,12 @@ class _Desk:
             self._engine_closed = False
             self.gate = DashboardGate()
             self.info = {"running": True, "ending": False, "task": task, "judge": judge,
-                         "run_id": None, "phase": "starting"}
+                         "agent": agent, "run_id": None, "phase": "starting"}
             gate = self.gate
             self.run_seq0 = self.seq + 1
-            self._append_locked(time.time(), "starting", "run", {"task": task, "judge": judge})
-        self.thread = threading.Thread(target=self._work, args=(task, judge, gate),
+            self._append_locked(time.time(), "starting", "run",
+                                {"task": task, "judge": judge, "agent": agent})
+        self.thread = threading.Thread(target=self._work, args=(task, judge, gate, agent),
                                        name="orah-dashboard-run", daemon=True)
         self.thread.start()
 
@@ -303,10 +306,10 @@ class _Desk:
             except Exception as exc:  # noqa: BLE001
                 self.local("error", {"message": f"cleanup failed: {exc}"})
 
-    def _work(self, task: str, judge: str, gate: DashboardGate) -> None:
+    def _work(self, task: str, judge: str, gate: DashboardGate, agent: str | None = None) -> None:
         engine = None
         try:
-            engine = self.factory(gate, self.on_event, judge)
+            engine = self.factory(gate, self.on_event, judge, agent=agent)
             with self.lock:
                 self.engine = engine
                 ending = self.info["ending"]
@@ -500,8 +503,8 @@ def create_dashboard(
     library_dir: Path | None = None,
     max_tokens: int | None = None,
 ) -> FastAPI:
-    """The dashboard app. `engine_factory(gate, on_event, judge)` builds a fresh engine for
-    each run (with `run(task)`, `cancel()`, `run_id`, and optionally `close()` called once
+    """The dashboard app. `engine_factory(gate, on_event, judge, agent=name)` builds a fresh
+    engine for each run, with the agent picked on the page (None: the default) (with `run(task)`, `cancel()`, `run_id`, and optionally `close()` called once
     after the run to release per-run resources such as the code session)."""
     if operator is None:
         from orah.sdk import Robot
@@ -582,14 +585,22 @@ def create_dashboard(
             raise HTTPException(400, str(exc)) from None
         if body.judge not in JUDGE_MODES:
             raise HTTPException(400, f"judge must be one of {', '.join(JUDGE_MODES)}")
+        if body.agent is not None:
+            a = cfg.agents.get(body.agent)
+            if a is None:
+                raise HTTPException(400, f"unknown agent {body.agent!r}; configured: "
+                                         f"{', '.join(cfg.agents)}")
+            if a.kind == "api" and not os.environ.get(a.key_env or ""):
+                raise HTTPException(400, f"agent {body.agent} needs {a.key_env}: add it to .env "
+                                         "(see .env.example) and restart orah run")
         if desk.info["running"]:
             raise HTTPException(409, "a run is already in progress; end it first")
         latched, st = arm_latched()
         if latched:
             raise HTTPException(409, f"the arm is stopped (by {st.get('latched_by') or 'unknown'})"
                                      "; press Resume, then start the run")
-        desk.start(task, body.judge)
-        return {"task": task, "judge": body.judge}
+        desk.start(task, body.judge, body.agent)
+        return {"task": task, "judge": body.judge, "agent": body.agent or agent or cfg.default_agent}
 
     @app.get("/api/events")
     def events(request: Request) -> StreamingResponse:
@@ -678,6 +689,17 @@ def create_dashboard(
         where = a.endpoint if a.kind == "local" else a.provider
         return {"agent": name, "model": a.model, "kind": a.kind, "where": where,
                 "max_tokens": max_tokens}
+
+    @app.get("/api/agents")
+    def agents() -> dict:
+        """The agents to pick from for the next run, and whether each has its key."""
+        rows = []
+        for name, a in cfg.agents.items():
+            rows.append({"name": name, "model": a.model, "kind": a.kind,
+                         "where": a.endpoint if a.kind == "local" else a.provider,
+                         "key_env": a.key_env,
+                         "ready": a.kind == "local" or bool(os.environ.get(a.key_env or ""))})
+        return {"default": agent or cfg.default_agent, "agents": rows}
 
     @app.post("/api/relax")
     def relax() -> dict:

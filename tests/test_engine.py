@@ -489,7 +489,8 @@ def test_baseline_preset_resolves():
 
 
 def test_drop_env_from_config():
-    assert engine_mod.drop_env_for(daemon_config()) == {"K"}
+    # the built-in agents' keys are removed from the code session too
+    assert engine_mod.drop_env_for(daemon_config()) == {"K", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
 
 
 def test_timing_written_to_meta(live_daemon, tmp_path):

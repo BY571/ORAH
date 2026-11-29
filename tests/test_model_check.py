@@ -4,6 +4,7 @@ import zlib
 import httpx2
 import pytest
 import yaml
+from anthropic_stream import stream_response
 from conftest import daemon_config
 from typer.testing import CliRunner
 
@@ -175,9 +176,9 @@ class FakeAnthropic:
             content = [{"type": "tool_use", "id": "t1", "name": "add", "input": {"a": 2, "b": 3}}]
         else:
             content = [{"type": "text", "text": "pong"}]
-        return httpx2.Response(200, json={"id": "m", "type": "message", "role": "assistant",
-                                          "model": "claude-x", "content": content, "stop_reason": "end_turn",
-                                          "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
+        return stream_response({"id": "m", "type": "message", "role": "assistant",
+                                "model": "claude-x", "content": content, "stop_reason": "end_turn",
+                                "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
 
 
 def test_api_agents_are_checked_too(monkeypatch):
@@ -211,3 +212,27 @@ def test_a_slow_check_prints_a_thinking_hint():
     slow = fast + [model_check.Result("tools", True, "ok", 61.0)]
     out = model_check.format_results(slow)
     assert "tools" in out.splitlines()[-1] and "thinking_budget" in out and "max_tokens" in out
+
+
+def test_cli_model_list_shows_the_built_in_models_and_their_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    path = _write_cfg(tmp_path, {"local": LOCAL}, "local")
+    res = CliRunner().invoke(app, ["model", "list", "--config", str(path)])
+    assert res.exit_code == 0, res.output
+    lines = {line.split()[1] if line.startswith("*") else line.split()[0]: line
+             for line in res.output.splitlines() if line.strip()}
+    assert lines["local"].startswith("*") and "ANTHROPIC_API_KEY set" in lines["claude"]
+    assert "no key: add OPENAI_API_KEY to .env" in lines["gpt"]
+
+
+def test_cli_model_use_changes_only_the_default_line(tmp_path):
+    path = _write_cfg(tmp_path, {"local": LOCAL}, "local")
+    path.write_text("# my setup\n" + path.read_text())
+    res = CliRunner().invoke(app, ["model", "use", "claude", "--config", str(path)])
+    assert res.exit_code == 0, res.output
+    text = path.read_text()
+    assert text.startswith("# my setup\n") and "default_agent: claude\n" in text
+    assert "default_agent: local" not in text
+    res = CliRunner().invoke(app, ["model", "use", "nope", "--config", str(path)])
+    assert res.exit_code == 2 and "default_agent: claude" in path.read_text()

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import httpx2
 import openai
 import pytest
+from anthropic_stream import stream_response
 
 from orah.config import AgentCfg
 from orah.models import ImagePart, Message, ModelError, ToolCall, make_model
@@ -29,6 +30,15 @@ class Mock:
 
     def body(self):
         return json.loads(self.requests[0].content)
+
+
+class AMock(Mock):
+    """An Anthropic endpoint: the reply streams as server-sent events."""
+
+    def respond(self, request):
+        self.requests.append(request)
+        assert str(request.url) == self.url
+        return stream_response(self.json_body, self.status)
 
 
 PNG = b"\x89PNG\r\n\x1a\nfakepng"
@@ -171,8 +181,7 @@ def test_openai_local_uses_endpoint_and_dummy_key(monkeypatch):
 
 
 def test_anthropic_request_shape():
-    route = Mock(
-        ANTHROPIC_URL,
+    route = AMock(ANTHROPIC_URL,
         {
             "id": "m", "type": "message", "role": "assistant", "model": "m-test",
             "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
@@ -184,7 +193,7 @@ def test_anthropic_request_shape():
     req = route.requests[0]
     assert "sk-test" in req.headers["authorization"]
     body = json.loads(req.content)
-    assert body["max_tokens"] == 4096 and body["model"] == "m-test"
+    assert body["max_tokens"] == 32000 and body["model"] == "m-test" and body["stream"] is True
     assert body["system"] == "You control an arm."
     assert body["tools"] == [
         {"name": "move_to", "description": "Move the arm", "input_schema": FakeTool().schema}
@@ -202,8 +211,7 @@ def test_anthropic_request_shape():
 
 
 def test_anthropic_merges_parallel_tool_results_into_one_user_turn():
-    route = Mock(
-        ANTHROPIC_URL,
+    route = AMock(ANTHROPIC_URL,
         {
             "id": "m", "type": "message", "role": "assistant", "model": "m-test",
             "content": [{"type": "text", "text": "."}], "stop_reason": "end_turn",
@@ -225,8 +233,7 @@ def test_anthropic_merges_parallel_tool_results_into_one_user_turn():
 
 
 def test_anthropic_parses_tool_call():
-    route = Mock(
-        ANTHROPIC_URL,
+    route = AMock(ANTHROPIC_URL,
         {
             "id": "m", "type": "message", "role": "assistant", "model": "m-test",
             "content": [
@@ -271,7 +278,7 @@ def _text_blocks(body):
 def test_anthropic_never_sends_an_empty_text_block(text):
     # the API rejects an empty text block; an empty assistant turn (no text, no tool calls)
     # must not end every later request of the run with a 400
-    route = Mock(ANTHROPIC_URL, _anthropic_ok())
+    route = AMock(ANTHROPIC_URL, _anthropic_ok())
     msgs = [Message(role="user", text="go"), Message(role="assistant", text=text),
             Message(role="user", text=text),
             Message(role="assistant", text=text, tool_calls=[ToolCall("a", "t", {})]),
@@ -335,7 +342,7 @@ def test_openai_client_uses_the_configured_timeout():
 
 
 def test_anthropic_uses_max_tokens_when_set():
-    route = Mock(ANTHROPIC_URL, _anthropic_ok())
+    route = AMock(ANTHROPIC_URL, _anthropic_ok())
     make_model(_anthropic_cfg(max_tokens=100), route.client).complete([Message(role="user", text="x")], [])
     assert route.body()["max_tokens"] == 100
 
@@ -351,7 +358,7 @@ def test_reasoning_content_is_not_the_reply_and_is_not_replayed():
 
 
 def test_anthropic_never_sends_reasoning():
-    route = Mock(ANTHROPIC_URL, {"id": "m", "type": "message", "role": "assistant", "model": "m",
+    route = AMock(ANTHROPIC_URL, {"id": "m", "type": "message", "role": "assistant", "model": "m",
                                  "content": [{"type": "text", "text": "ok"}],
                                  "stop_reason": "end_turn", "usage": {"input_tokens": 1,
                                                                       "output_tokens": 1}})
@@ -541,7 +548,7 @@ def test_token_usage_is_read_from_both_providers():
     reply["usage"] = {"prompt_tokens": 120, "completion_tokens": 7, "total_tokens": 127}
     out = make_model(_openai_cfg(), Mock(OPENAI_URL, reply).client).complete(_history(), [])
     assert out.usage == {"input": 120, "output": 7}
-    route = Mock(ANTHROPIC_URL, {
+    route = AMock(ANTHROPIC_URL, {
         "id": "m", "type": "message", "role": "assistant", "model": "m-test",
         "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
         "stop_sequence": None, "usage": {"input_tokens": 300, "output_tokens": 40}})
@@ -590,3 +597,100 @@ def test_openai_streams_reasoning_and_assembles_the_same_message():
     assert out.reasoning == "The cube is green." and out.text == "Moving."
     assert [(c.id, c.name, c.args) for c in out.tool_calls] == [("c9", "move_to", {"x": 0.2})]
     assert out.usage == {"input": 50, "output": 9}
+
+
+# ---- Claude: thinking, caching, replay, fallbacks; OpenAI's own API -----------------------
+
+THOUGHT = {"type": "thinking", "thinking": "The cube is left of the jaws.", "signature": "sig-123"}
+
+
+def _claude_reply(content, usage=None, stop_reason="tool_use", model="m-test"):
+    return {"id": "m", "type": "message", "role": "assistant", "model": model,
+            "content": content, "stop_reason": stop_reason, "stop_sequence": None,
+            "usage": usage or {"input_tokens": 1, "output_tokens": 1}}
+
+
+def test_claude_requests_summarized_thinking_caching_and_effort():
+    route = AMock(ANTHROPIC_URL, _anthropic_ok())
+    make_model(_anthropic_cfg(effort="high"), route.client).complete(_history(), [])
+    body = route.body()
+    assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert body["cache_control"] == {"type": "ephemeral"}
+    assert body["output_config"] == {"effort": "high"}
+
+
+def test_claude_config_extra_body_replaces_the_thinking_default():
+    route = AMock(ANTHROPIC_URL, _anthropic_ok())
+    cfg = _anthropic_cfg(extra_body={"thinking": {"type": "enabled", "budget_tokens": 2048}})
+    make_model(cfg, route.client).complete(_history(), [])
+    assert route.body()["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    assert "output_config" not in route.body()
+
+
+def test_claude_thinking_is_the_reasoning_and_its_blocks_go_back_unchanged():
+    """The API needs a turn's thinking blocks, signature and all, when it continues from it;
+    the summary is the turn's reasoning for the trace."""
+    tool_use = {"type": "tool_use", "id": "tu_1", "name": "move_to", "input": {"x": 0.3}}
+    route = AMock(ANTHROPIC_URL, _claude_reply([THOUGHT, {"type": "text", "text": "moving"}, tool_use]))
+    model = make_model(_anthropic_cfg(), route.client)
+    out = model.complete([Message(role="user", text="go")], [FakeTool()])
+    assert out.reasoning == THOUGHT["thinking"] and out.text == "moving"
+    model.complete([Message(role="user", text="go"), out,
+                    Message(role="tool", text="done", tool_call_id="tu_1")], [FakeTool()])
+    sent = json.loads(route.requests[1].content)["messages"][1]
+    assert sent == {"role": "assistant", "content": [THOUGHT, {"type": "text", "text": "moving"}, tool_use]}
+
+
+def test_claude_streams_thinking_and_words_to_the_hook():
+    route = AMock(ANTHROPIC_URL, _claude_reply([THOUGHT, {"type": "text", "text": "moving"}],
+                                               stop_reason="end_turn"))
+    model = make_model(_anthropic_cfg(), route.client)
+    seen: list = []
+    model.on_delta = lambda kind, text: seen.append((kind, text))
+    model.complete([Message(role="user", text="go")], [])
+    assert seen == [("reasoning", THOUGHT["thinking"]), ("text", "moving")]
+
+
+def test_claude_input_tokens_include_the_cached_part():
+    usage = {"input_tokens": 50, "output_tokens": 9, "cache_read_input_tokens": 9000,
+             "cache_creation_input_tokens": 400}
+    route = AMock(ANTHROPIC_URL, _claude_reply([{"type": "text", "text": "hi"}], usage, "end_turn"))
+    out = make_model(_anthropic_cfg(), route.client).complete(_history(), [])
+    assert out.usage == {"input": 9450, "output": 9}
+
+
+def test_claude_opus_asks_for_a_fallback_model_on_a_declined_turn():
+    route = AMock(ANTHROPIC_URL, _anthropic_ok())
+    make_model(_anthropic_cfg(model="claude-opus-5-5"), route.client).complete(_history(), [])
+    assert route.body()["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in route.requests[0].headers["anthropic-beta"]
+
+
+def test_claude_declined_turn_says_so():
+    reply = _claude_reply([], stop_reason="refusal")
+    reply["stop_details"] = {"type": "refusal", "category": "cyber", "explanation": None}
+    out = make_model(_anthropic_cfg(), AMock(ANTHROPIC_URL, reply).client).complete(_history(), [])
+    assert "declined" in out.text and "cyber" in out.text and not out.tool_calls
+
+
+def test_claude_turn_with_only_thinking_is_sent_back_with_a_placeholder():
+    route = AMock(ANTHROPIC_URL, _claude_reply([THOUGHT], stop_reason="end_turn"))
+    model = make_model(_anthropic_cfg(), route.client)
+    out = model.complete([Message(role="user", text="go")], [])
+    model.complete([Message(role="user", text="go"), out, Message(role="user", text="next")], [])
+    sent = json.loads(route.requests[1].content)["messages"][1]["content"]
+    assert sent == [THOUGHT, {"type": "text", "text": "(no text)"}]
+
+
+def test_openai_api_sends_max_completion_tokens():
+    route = Mock(OPENAI_URL, _openai_reply({"role": "assistant", "content": "hi"}))
+    make_model(_openai_cfg(max_tokens=512), route.client).complete([Message(role="user", text="x")], [])
+    body = route.body()
+    assert body["max_completion_tokens"] == 512 and "max_tokens" not in body
+
+
+def test_openai_api_empty_turn_is_not_retried_with_local_only_options():
+    route = Mock(OPENAI_URL, _openai_reply({"role": "assistant", "content": ""}))
+    make_model(_openai_cfg(), route.client).complete([Message(role="user", text="x")], [])
+    assert len(route.requests) == 1
+    assert "chat_template_kwargs" not in route.body()

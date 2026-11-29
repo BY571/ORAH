@@ -9,3 +9,7 @@ build/
 # internal scaffolding, never committed
 docs/superpowers/
 .superpowers/
+# API keys
+.env
+.env.*
+!.env.example

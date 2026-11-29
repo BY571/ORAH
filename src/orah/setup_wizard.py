@@ -814,7 +814,7 @@ def run(
 
     def model_step(ask):
         if s["source"] == "a":
-            model = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-sonnet-4-5")
+            model = ask("Anthropic model the agent uses (Enter keeps the default)", "claude-opus-5-5")
             s["agent_name"], s["model_note"] = "claude", f"{model} (Anthropic API)"
             s["agent"] = {"kind": "api", "provider": "anthropic", "model": model,
                           "key_env": "ANTHROPIC_API_KEY"}

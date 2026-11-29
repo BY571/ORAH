@@ -24,7 +24,9 @@ def main(
         False, "--version", callback=_version, is_eager=True, help="Show version and exit."
     ),
 ) -> None:
-    pass
+    from orah.envfile import load_env
+
+    load_env()  # API keys from .env files; exported variables win
 
 
 def parse_tokens(value: str | None) -> int | None:
@@ -95,8 +97,62 @@ def doctor(config: Path | None = ConfigOpt) -> None:
         raise typer.Exit(1)
 
 
-model_app = typer.Typer(help="Check the models agents use.", no_args_is_help=True)
+model_app = typer.Typer(help="List, pick and check the models agents use.", no_args_is_help=True)
 app.add_typer(model_app, name="model")
+
+
+@model_app.command("list")
+def model_list_cmd(config: Path | None = ConfigOpt) -> None:
+    """The agents you can run, and whether each has its key."""
+    from orah.config import ConfigError, load_config
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    width = max(len(n) for n in cfg.agents)
+    for name, a in cfg.agents.items():
+        if a.kind == "local":
+            state = f"local, {a.endpoint}"
+        elif os.environ.get(a.key_env or ""):
+            state = f"{a.key_env} set"
+        else:
+            state = f"no key: add {a.key_env} to .env (see .env.example)"
+        mark = "*" if name == cfg.default_agent else " "
+        typer.echo(f"{mark} {name:<{width}}  {a.model:<28} {state}")
+    typer.echo("* default; pick another per run in the dashboard or with --agent NAME")
+
+
+def set_default_agent(path: Path, name: str) -> None:
+    """Rewrite the default_agent line of the config file, keeping everything else as is."""
+    text = path.read_text(encoding="utf-8")
+    line = f"default_agent: {name}"
+    new, n = re.subn(r"(?m)^default_agent:.*$", line, text)
+    path.write_text(new if n else text.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
+
+
+@model_app.command("use")
+def model_use_cmd(
+    agent: str = typer.Argument(..., help="Agent to make the default."),
+    config: Path | None = ConfigOpt,
+) -> None:
+    """Make an agent the default for `orah run` (the dashboard can still pick another)."""
+    from orah import paths
+    from orah.config import ConfigError, load_config
+
+    path = Path(config) if config is not None else paths.config_path()
+    try:
+        cfg = load_config(path)
+    except ConfigError as exc:
+        typer.echo(f"config error: {exc}")
+        raise typer.Exit(1) from None
+    if agent not in cfg.agents:
+        typer.echo(f"unknown agent {agent!r}; configured: {', '.join(cfg.agents)}")
+        raise typer.Exit(2)
+    set_default_agent(path, agent)
+    load_config(path)  # still valid
+    typer.echo(f"default agent: {agent} ({cfg.agents[agent].model})")
 
 
 @model_app.command("check")
@@ -377,6 +433,7 @@ def dashboard(
             raise typer.Exit(2)
     daemon_host = cfg.daemon.host if cfg.daemon.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
     url = f"http://{daemon_host}:{cfg.daemon.port}"
+    default = agent
 
     class _DashboardRun(RunEngine):
         """One run's engine plus the resources it owns; `close()` releases them."""
@@ -386,9 +443,11 @@ def dashboard(
             self.robot.close()
             self.cams.close()
 
-    def engine_factory(gate, on_event, judge):
+    def engine_factory(gate, on_event, judge, agent=None):
         # fresh model clients, SDK clients and code session for every run (a shut-down
         # CodeSession cannot be reused); whatever was built is closed if a later step fails
+        # `agent`: the one picked on the page for this run, else the dashboard's default
+        agent = agent or default
         made: list = []
         try:
             model = make_model(cfg.agents[agent], name=agent)

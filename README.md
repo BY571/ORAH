@@ -1,6 +1,6 @@
 # ORAH
 
-**Open Robot Agent Harness.** ORAH lets an LLM agent control an SO-101 arm. The agent sees through your cameras, moves the arm (every move is safety checked), writes and runs Python, and keeps a library of skills between runs. Follow and steer it from a web dashboard (`orah run`), or connect a coding agent such as Claude Code over MCP. It works with Claude over the API or with a local model.
+**Open Robot Agent Harness.** ORAH lets an LLM agent control an SO-101 arm. The agent sees through your cameras, moves the arm (every move is safety checked), writes and runs Python, and keeps a library of skills between runs. Follow and steer it from a web dashboard (`orah run`), or connect a coding agent such as Claude Code over MCP. It works with Claude or GPT over the API, or with a local model.
 
 ## Quick start
 
@@ -11,19 +11,19 @@ You need an SO-101 follower arm, two USB webcams (wrist and overview), Linux, Py
 - The arm is plugged in by USB and its power supply is on.
 - Both cameras are plugged in: the wrist camera sits on the gripper, the overview camera sees the table.
 - A lerobot calibration file, if you already calibrated the arm with lerobot. It lives in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`. Setup finds it there; if you have none, setup walks you through calibrating by hand.
-- A model: an Anthropic API key ([console.anthropic.com](https://console.anthropic.com), Settings, API keys), or a local model server (see *Local models* below).
+- A model: an Anthropic or OpenAI API key, or a local model server (see *Models* below).
 
 ```bash
 git clone https://github.com/BY571/ORAH.git orah && cd orah
 uv sync && source .venv/bin/activate   # needed in every new terminal
-export ANTHROPIC_API_KEY=...         # not needed with a local model
+cp .env.example .env                 # then add your API keys (not needed with a local model)
 
 orah setup       # arm port, cameras, calibration, workspace, model
 orah doctor      # repeat until every line says ok
 orah run         # starts the daemon and the dashboard and opens it; Ctrl+C stops it all
 ```
 
-In the dashboard press **Baseline**, then **Start run**. The baseline task is *pick up the green cube*. Put a small green cube in view of the arm first.
+In the dashboard pick the model, press **Baseline**, then **Start run**. The baseline task is *pick up the green cube*. Put a small green cube in view of the arm first.
 
 <details>
 <summary>Setup details and doctor fixes</summary>
@@ -32,6 +32,7 @@ In the dashboard press **Baseline**, then **Start run**. The baseline task is *p
 - **Cameras:** setup shows one picture with every camera, each with a big number and its name, so you pick the wrist and overview camera by what you see (type `r` to retake it, for example after moving the gripper). Then it shows each chosen camera; pick a rotation until it matches its rule:
   - *wrist:* the gripper jaws are at the bottom of the image.
   - *overview:* the robot and the whole table area it works on are well visible, and the image looks upright to you.
+- **Model:** pick `l` to add a local model server. Claude and GPT are built in either way and need only their key in `.env`.
 - **Calibration:** setup lists the lerobot calibration files it finds (in `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`, or under `HF_LEROBOT_CALIBRATION` if you set it); pick one by number and its name becomes the robot id. Or calibrate by hand with torque off (support the arm), or type the path of a file.
 - **Go back:** type `b` at any prompt to return to the previous step. Nothing is written until you say yes to the summary at the end.
 - **Workspace:** where the gripper tip may go: a reach from the base in cm (12 to 35) and how far the base may turn in degrees (60 each way). The tip always stays above the table. Enter accepts these defaults; `c` changes the numbers, `p` shows a picture from above, and with a calibration chosen `t` teaches it by moving the arm by hand.
@@ -66,7 +67,7 @@ Explore and inference are timed separately and stored in each run's `meta.json`.
 <details>
 <summary>Dashboard, and running parts separately</summary>
 
-The dashboard streams the conversation with the agent: prompts, its thinking (live with local models), its words, tool calls, results and camera images. A second tab shows the event log. Above it: phase, timers, tokens, tool calls and library size. Below it, a box to message the agent; it reads the message at its next turn, and messages during inference are recorded, since that attempt had help. On the left: **Resume**, **Move home**, **Relax** (asks you to support the arm), **End run**, and the history per task. The gear switches color themes.
+The dashboard streams the conversation with the agent: prompts, its thinking (live), its words, tool calls, results and camera images. A second tab shows the event log. Above it: phase, timers, tokens, tool calls and library size. The task panel picks the model for the next run (one without its key is listed with the variable to add to `.env`); the choice is stored with the run, so the history compares models. Below the conversation, a box to message the agent; it reads the message at its next turn, and messages during inference are recorded, since that attempt had help. On the left: **Resume**, **Move home**, **Relax** (asks you to support the arm), **End run**, and the history per task. The gear switches color themes.
 
 `orah run` asks whether to reuse the library of saved skills and notes or start fresh (the old one is archived in `library-archive/`, never deleted); skip the question with `--library reuse` or `--library fresh`. **Save reasoning trace** in the dashboard (or *trace* in the history) downloads a run's full conversation as Markdown: prompts, the model's thinking, its words, tool calls and results. For benchmarks, `--max-tokens 10M` caps the whole run (input plus output, explore and inference); at the limit the run ends as not solved, and the limit is stored with its timing. It also takes `--agent`, `--critic-agent`, `--explore-steps` (default 80, the run pauses for you at the limit) and `--max-steps` (default 40 per inference attempt); with `--max-tokens` both turn limits are off unless you set them, so tokens are the only budget.
 
@@ -92,9 +93,13 @@ Claude Code has a shell, so stop it from clearing your stops. Add this to `.clau
 </details>
 
 <details>
-<summary>Local models</summary>
+<summary>Models: Claude, GPT, local, and switching between them</summary>
 
-Any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). `orah model check NAME` then tests listing, chat, a tool call and an image. Recipes per hardware are in [recipes/README.md](recipes/README.md). For local inference we use and recommend Qwen3.8 Flash Next from MiaAI-Lab: [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark).
+- **Built in:** `claude` (Claude Opus 5.5, adaptive thinking at effort high, summarized into the trace) and `gpt` (OpenAI `gpt-6.1-sol`). Each needs only its key: put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` in the ORAH folder or in `~/.config/orah/.env` (git ignored; a variable you export wins). An agent of the same name in your config replaces the built-in one, e.g. to pick another model id or `effort`.
+- **Switching:** pick the model in the dashboard for each run, or `orah run --agent claude`. `orah model list` shows every model and whether its key is there; `orah model use NAME` makes one the default.
+- **Local:** any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). Recipes per hardware are in [recipes/README.md](recipes/README.md).
+- `orah model check NAME` tests listing, chat, a tool call and an image, for any of them.
+- **Context:** Claude caches the conversation, and its token count includes the cached part, so `--max-tokens` means the same for every model. Old camera images leave the context in steps of half the image limit (12 for the API models, 6 for local ones), so between steps the start of the conversation stays the same and stays cached. For local inference we use and recommend Qwen3.8 Flash Next from MiaAI-Lab: [Qwen3.8-Flash-Next-Single-DGX-Spark](https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark).
 </details>
 
 ## Safety
@@ -121,7 +126,7 @@ Read this before an agent moves a real arm.
 
 Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown keys are rejected.
 
-- **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `temperature`, `extra_body`). `default_agent` picks one.
+- **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `max_images_in_context`, `temperature` (openai_compat), `effort` (anthropic: low to max), `extra_body`). `claude` and `gpt` are built in. `default_agent` picks one.
 - **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (`radius`: reach in metres from the base's turning axis at the table, `angle`: turn in degrees; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
 - **`compute`**: extra machines (Jetson, eGPU). Shown to the agent; dispatch is not built yet.

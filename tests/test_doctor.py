@@ -35,8 +35,21 @@ def _run(cfg, **kw):
     kw.setdefault("arm_factory", lambda rc: FakeArm(initial=DAEMON_HOME))
     kw.setdefault("camera_factory", lambda n, c: FakeCamera(n))
     kw.setdefault("http_get", _no_daemon)
-    kw.setdefault("environ", {"K": "secret"})
+    kw.setdefault("environ", {"K": "secret", "ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o"})
     return {c.name: c for c in doctor.run_checks(cfg, **kw)}
+
+
+def test_missing_key_of_a_built_in_agent_only_warns():
+    checks = _run(_cfg(), environ={"K": "secret"})
+    claude = checks["agent claude: ANTHROPIC_API_KEY set"]
+    assert not claude.ok and claude.warning and ".env" in claude.detail
+    assert not doctor.failed(list(checks.values()))
+
+
+def test_missing_key_of_the_default_agent_fails():
+    cfg = _cfg()
+    cfg.default_agent = "claude"
+    assert doctor.failed(list(_run(cfg, environ={"K": "secret"}).values()))
 
 
 def test_doctor_all_ok_with_fakes():

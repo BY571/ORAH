@@ -41,6 +41,7 @@ class AgentCfg(_Model):
     timeout_s: float | None = None  # per request; None means 120 for api, 600 for local
     max_tokens: int | None = None
     temperature: float | None = None  # openai_compat only
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # anthropic only
 
     @model_validator(mode="after")
     def _check(self) -> "AgentCfg":
@@ -154,6 +155,16 @@ class DaemonCfg(_Model):
     heartbeat_timeout_s: float = 1.0
 
 
+# Agents every config has without listing them; an entry of the same name in the config
+# replaces the built-in one. They need only their key (in the environment or a .env file).
+BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
+    "claude": {"kind": "api", "provider": "anthropic", "model": "claude-opus-5-5",
+               "key_env": "ANTHROPIC_API_KEY", "effort": "high", "max_images_in_context": 12},
+    "gpt": {"kind": "api", "provider": "openai_compat", "model": "gpt-6.1-sol",
+            "key_env": "OPENAI_API_KEY", "max_images_in_context": 12},
+}
+
+
 class OrahConfig(_Model):
     agents: dict[str, AgentCfg]
     default_agent: str
@@ -161,6 +172,17 @@ class OrahConfig(_Model):
     cameras: dict[str, CameraCfg]
     compute: dict[str, ComputeCfg] = {}
     daemon: DaemonCfg = DaemonCfg()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _builtin_agents(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("agents", {}), dict):
+            data = dict(data, agents={**BUILTIN_AGENTS, **(data.get("agents") or {})})
+        return data
+
+    def builtin(self, name: str) -> bool:
+        """True for a built-in agent the config does not replace."""
+        return name in BUILTIN_AGENTS and self.agents[name] == AgentCfg(**BUILTIN_AGENTS[name])
 
     @model_validator(mode="after")
     def _check(self) -> "OrahConfig":

@@ -200,3 +200,28 @@ def test_spark_recipe_warns_about_presence_penalty_and_the_first_image():
     text = " ".join(SPARK_RECIPE.read_text().split())
     assert "presence_penalty" in text and "400" in text
     assert "35 s" in text
+
+
+
+def test_claude_and_gpt_are_built_in_and_a_config_entry_replaces_them(tmp_path):
+    def only_local(r):
+        r["agents"] = {"qwen-spark": r["agents"]["qwen-spark"]}
+        r["default_agent"] = "qwen-spark"
+
+    cfg = load_config(_write(tmp_path, only_local))
+    assert cfg.agents["claude"].model == "claude-opus-5-5" and cfg.agents["claude"].effort == "high"
+    assert cfg.agents["gpt"].key_env == "OPENAI_API_KEY"
+    assert cfg.builtin("claude") and not cfg.builtin("qwen-spark")
+
+    def own_claude(r):
+        r["agents"]["claude"] = {"kind": "api", "provider": "anthropic",
+                                 "model": "claude-sonnet-5-5", "key_env": "MY_KEY"}
+
+    cfg = load_config(_write(tmp_path, own_claude))
+    assert cfg.agents["claude"].model == "claude-sonnet-5-5" and cfg.agents["claude"].effort is None
+    assert not cfg.builtin("claude")
+
+
+def test_a_built_in_agent_can_be_the_default(tmp_path):
+    cfg = load_config(_write(tmp_path, lambda r: r.update(default_agent="gpt")))
+    assert cfg.default_agent == "gpt"

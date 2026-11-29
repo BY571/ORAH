@@ -1,4 +1,12 @@
-"""Anthropic Messages API backend."""
+"""Anthropic Messages API backend.
+
+Requests stream (so a long answer never meets the SDK's request timeout, and the dashboard
+shows the thinking as it is written), run with adaptive thinking summarized for the trace,
+and cache the conversation prefix. Each assistant turn's content blocks come back as
+`Message.replay` and are sent back unchanged, since the API needs a turn's thinking blocks
+with their signatures when it continues from them. Input tokens are counted with the cached
+part, so a run's token budget means the same as with any other model.
+"""
 
 from typing import Any
 
@@ -7,7 +15,12 @@ import anthropic
 from orah.config import AgentCfg
 from orah.models.base import ImagePart, Message, ToolCall, ToolSpec, read_api_key
 
-MAX_TOKENS = 4096
+MAX_TOKENS = 32000  # per answer, thinking included
+THINKING = {"type": "adaptive", "display": "summarized"}
+# models that take server side fallbacks: a declined turn is answered by another model in the
+# same request instead of ending the run
+FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1")
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # The API rejects empty (or whitespace only) text blocks; a turn with nothing else to send
 # carries this placeholder. Applied on every conversion, so replays stay identical.
 NO_TEXT = "(no text)"
@@ -48,6 +61,11 @@ def _to_anthropic(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
         elif m.role == "user":
             blocks = _text(m.text) + _image_blocks(m.images)
             add_user(blocks or [{"type": "text", "text": NO_TEXT}])
+        elif m.role == "assistant" and m.replay:
+            blocks = list(m.replay)
+            if not any(b.get("type") in ("text", "tool_use") for b in blocks):
+                blocks.append({"type": "text", "text": NO_TEXT})
+            out.append({"role": "assistant", "content": blocks})
         elif m.role == "assistant":
             blocks = _text(m.text)
             blocks += [
@@ -82,6 +100,7 @@ class AnthropicModel:
         if cfg.endpoint:
             kwargs["base_url"] = cfg.endpoint
         self.client = anthropic.Anthropic(http_client=http_client, **kwargs)
+        self.on_delta: Any = None  # (kind, text) with kind "reasoning" or "text", set by the loop
 
     def list_models(self) -> list[str]:
         return [m.id for m in self.client.models.list()]
@@ -92,22 +111,66 @@ class AnthropicModel:
             "model": self.cfg.model,
             "max_tokens": self.cfg.max_tokens or MAX_TOKENS,
             "messages": msgs,
+            "thinking": THINKING,
+            "cache_control": {"type": "ephemeral"},
         }
+        if self.cfg.effort:
+            kwargs["output_config"] = {"effort": self.cfg.effort}
         if self.cfg.extra_body:
             kwargs["extra_body"] = self.cfg.extra_body
+            for key in ("thinking", "output_config"):  # the config wins over the defaults
+                if key in self.cfg.extra_body:
+                    kwargs.pop(key, None)
         if system:
             kwargs["system"] = system
         if tools:
             kwargs["tools"] = _tool_defs(tools)
-        resp = self.client.messages.create(**kwargs)
-        texts: list[str] = []
-        calls: list[ToolCall] = []
-        for block in resp.content:
-            if block.type == "text":
-                texts.append(block.text)
-            elif block.type == "tool_use":
-                calls.append(ToolCall(id=block.id, name=block.name, args=dict(block.input)))
-        u = getattr(resp, "usage", None)
-        usage = ({"input": int(u.input_tokens or 0), "output": int(u.output_tokens or 0)}
-                 if u is not None and getattr(u, "input_tokens", None) is not None else None)
-        return Message(role="assistant", text="".join(texts), tool_calls=calls, usage=usage)
+        if self.cfg.model in FALLBACK_MODELS:
+            stream = self.client.beta.messages.stream(
+                betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
+        else:
+            stream = self.client.messages.stream(**kwargs)
+        with stream as events:
+            for ev in events:
+                if ev.type == "content_block_delta" and self.on_delta is not None:
+                    d = ev.delta
+                    if d.type == "thinking_delta" and d.thinking:
+                        _safe(self.on_delta, "reasoning", d.thinking)
+                    elif d.type == "text_delta" and d.text:
+                        _safe(self.on_delta, "text", d.text)
+            resp = events.get_final_message()
+        return _message(resp)
+
+
+def _safe(hook: Any, kind: str, text: str) -> None:
+    try:
+        hook(kind, text)
+    except Exception:  # noqa: BLE001, S110 - a display hook never breaks a model call
+        pass
+
+
+def _message(resp: Any) -> Message:
+    texts: list[str] = []
+    thoughts: list[str] = []
+    calls: list[ToolCall] = []
+    for block in resp.content:
+        if block.type == "text":
+            texts.append(block.text)
+        elif block.type == "thinking" and block.thinking:
+            thoughts.append(block.thinking)
+        elif block.type == "tool_use":
+            calls.append(ToolCall(id=block.id, name=block.name, args=dict(block.input)))
+    text = "".join(texts)
+    if resp.stop_reason == "refusal" and not text.strip():
+        details = getattr(resp, "stop_details", None)
+        text = f"(the model declined this turn: {getattr(details, 'category', None) or 'no reason given'})"
+    u = getattr(resp, "usage", None)
+    usage = None
+    if u is not None and getattr(u, "input_tokens", None) is not None:
+        cached = int(getattr(u, "cache_read_input_tokens", 0) or 0)
+        written = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+        usage = {"input": int(u.input_tokens or 0) + cached + written,
+                 "output": int(u.output_tokens or 0)}
+    replay = [b.model_dump(mode="json", exclude_none=True) for b in resp.content]
+    return Message(role="assistant", text=text, tool_calls=calls, usage=usage,
+                   reasoning="\n\n".join(thoughts) or None, replay=replay)

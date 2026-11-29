@@ -163,7 +163,9 @@ class OpenAICompatModel:
         if tools:
             kwargs["tools"] = _tool_defs(tools)
         if self.cfg.max_tokens is not None:
-            kwargs["max_tokens"] = self.cfg.max_tokens
+            # OpenAI's own API takes max_completion_tokens (its reasoning models reject
+            # max_tokens); local servers know max_tokens
+            kwargs["max_completion_tokens" if self.cfg.kind == "api" else "max_tokens"] = self.cfg.max_tokens
         if self.cfg.temperature is not None:
             kwargs["temperature"] = self.cfg.temperature
         if self.cfg.extra_body:
@@ -179,7 +181,7 @@ class OpenAICompatModel:
                 f"`orah model check {self.name}` to test chat, tool calls and image input"
             ) from exc
         out = _parse(resp)
-        if _empty_turn(resp, out):
+        if self.cfg.kind == "local" and _empty_turn(resp, out):
             # TensorFold #76: a control token in the reasoning ends the turn with no answer;
             # one retry without thinking
             retry = dict(kwargs, extra_body=_merge(self.cfg.extra_body, _NO_THINKING))

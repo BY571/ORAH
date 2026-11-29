@@ -413,3 +413,34 @@ def test_budget_line_leaves_out_turns_when_there_is_no_turn_limit(tmp_path):
     loop.add_user_message("go")
     loop.step_until({"finish"})
     assert next(m.text for m in loop.messages if m.role == "tool").endswith("\n[tokens 5]")
+
+
+def test_old_images_are_dropped_in_steps_so_the_context_start_stays_the_same(tmp_path):
+    """Two images per look and a limit of 12: images 13 and 14 drop the oldest six at once,
+    and the next two looks only add to the end (a provider's prompt cache keeps working)."""
+    calls = []
+    model = ScriptedModel([say("", ("observe", {})) for _ in range(9)] + [say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", calls, image_result), make_tool("finish", calls)],
+                     tmp_path / "t.jsonl", max_images_in_context=12)
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    sent = [msgs for msgs, _ in model.calls]
+    counts = [sum(len(m.images) for m in msgs) for msgs in sent]
+    assert counts == [0, 2, 4, 6, 8, 10, 12, 8, 10, 12]
+    changed = [i for i in range(1, len(sent)) if sent[i][:len(sent[i - 1])] != sent[i - 1]]
+    assert changed == [7]  # only the turn that dropped six images rewrote the start
+
+
+def test_provider_replay_is_kept_on_assistant_turns(tmp_path):
+    from orah.models import Message, ToolCall
+
+    first = Message(role="assistant", tool_calls=[ToolCall("c1", "observe", {})],
+                    reasoning="look first", replay=[{"type": "thinking", "thinking": "look first",
+                                                     "signature": "s"}])
+    model = ScriptedModel([first, say("", ("finish", {}))])
+    loop = AgentLoop(model, [make_tool("observe", []), make_tool("finish", [])], tmp_path / "t.jsonl")
+    loop.add_user_message("go")
+    loop.step_until({"finish"})
+    turn = next(m for m in model.calls[1][0] if m.role == "assistant")
+    assert turn.replay == first.replay and turn.reasoning is None
+    assert "signature" not in (tmp_path / "t.jsonl").read_text()  # never logged

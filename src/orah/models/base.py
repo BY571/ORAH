@@ -37,6 +37,9 @@ class Message:
     tool_call_id: str | None = None
     reasoning: str | None = None  # the model's thinking: kept in the transcript, never sent back
     usage: dict[str, int] | None = None  # {"input": n, "output": n} tokens of this model call
+    # what the provider needs back unchanged in later requests (Anthropic: the assistant
+    # turn's content blocks, thinking and its signature included); never shown or logged
+    replay: Any = None
 
 
 class ToolSpec(Protocol):

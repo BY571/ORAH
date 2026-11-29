@@ -347,6 +347,7 @@ function setPhase(phase) {
   $("phase").textContent = word;
   $("end").disabled = !run.task || run.closed || run.ending;
   $("start").disabled = !!run.task && !run.closed;
+  $("agent").disabled = !!run.task && !run.closed;
   const on = !!run.task && !run.closed;
   $("say").disabled = !on; $("say-send").disabled = !on;
   const tr = $("trace");
@@ -470,7 +471,8 @@ function handle(ev) {
   switch (ev.kind) {
     case "run":
       run.task = d.task; run.judge = d.judge;
-      $("taskline").textContent = `${d.task} · judge ${d.judge}`;
+      $("taskline").textContent = `${d.task} · judge ${d.judge}` + (d.agent ? ` · ${d.agent}` : "");
+      if (d.agent) { runAgent = d.agent; if (agents.length) { $("agent").value = d.agent; showModel(d.agent); } }
       addDivider("run · " + short(d.task, 60), ev.t);
       setPhase("starting");
       break;
@@ -639,7 +641,8 @@ $("task-form").onsubmit = async (e) => {
   e.preventDefault();
   const task = $("task").value.trim();
   if (!task) { flash("type a task first"); return; }
-  const res = await post("/api/runs", { task, judge: $("judge").value }, "run started");
+  const res = await post("/api/runs", { task, judge: $("judge").value, agent: $("agent").value || null },
+                         "run started");
   if (res) {
     historyTask = res.task;
     loadHistory();
@@ -896,11 +899,40 @@ $("history-panel").addEventListener("toggle", () => {
   try { localStorage.setItem("orah-history-open", $("history-panel").open ? "1" : "0"); } catch (err) { /* ignore */ }
 });
 connect();
+// the model picker: every agent in the config (Claude and GPT built in); one without its key
+// is listed but disabled, with the variable to add to .env
+let agents = [];
+let runAgent = null;  // the agent of the run on screen, from its "run" event
+function showModel(name) {
+  const a = agents.find((x) => x.name === name);
+  $("x-model").textContent = a ? `${a.model} · ${a.kind} · agent ${a.name}` : `agent ${name || "?"} not configured`;
+  $("x-model").title = a ? a.where || "" : "";
+}
+function fillAgents(d) {
+  agents = d.agents || [];
+  let pick = runAgent || d.default;
+  try {
+    const saved = localStorage.getItem("orah-agent");
+    if (agents.some((a) => a.name === saved && a.ready)) pick = saved;
+  } catch (err) { /* ignore */ }
+  const sel = $("agent");
+  sel.textContent = "";
+  for (const a of agents) {
+    const o = el("option", "", a.ready ? `${a.name} · ${a.model}` : `${a.name} · no key: add ${a.key_env} to .env`);
+    o.value = a.name;
+    o.disabled = !a.ready;
+    sel.appendChild(o);
+  }
+  sel.value = pick;
+  showModel(pick);
+}
+$("agent").onchange = (e) => {
+  showModel(e.target.value);
+  try { localStorage.setItem("orah-agent", e.target.value); } catch (err) { /* ignore */ }
+};
 fetch("/api/info").then((r) => r.json()).then((i) => {
-  $("x-model").textContent = i.model
-    ? `${i.model} · ${i.kind === "local" ? "local" : "api"} · agent ${i.agent}`
-    : `agent ${i.agent || "?"} not configured`;
-  if (i.where) $("x-model").title = i.where;
   maxTokens = i.max_tokens || null;
   renderTech();
-}).catch(() => { $("x-model").textContent = "unknown"; });
+}).catch(() => {});
+fetch("/api/agents").then((r) => r.json()).then(fillAgents)
+  .catch(() => { $("x-model").textContent = "unknown"; });

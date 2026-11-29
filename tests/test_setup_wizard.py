@@ -458,7 +458,7 @@ def test_back_from_summary_returns_to_model_and_keeps_answers(env):
                 ask=queued({"arm's USB port": ["1"], "wrist camera": [""], "overview camera": [""],
                             "Anthropic model": ["claude-x", ""], "Write this config": ["b", "y"]}, log))
     assert load_config(path).agents["claude"].model == "claude-x"
-    assert _defaults(log, "Anthropic model") == ["claude-sonnet-4-5", "claude-x"]
+    assert _defaults(log, "Anthropic model") == ["claude-opus-5-5", "claude-x"]
     prompts = [p for p, _ in log]
     first_write = next(i for i, p in enumerate(prompts) if "Write this config" in p)
     assert "Anthropic model" in prompts[first_write + 1]
@@ -522,7 +522,7 @@ def test_local_endpoint_is_picked_by_number_and_becomes_the_default_agent(env):
     path = _run(env, {**BASE, "(a) Anthropic API or (l) local": "l", "Base URL": "http://spark:8888/v1",
                       "Number of the model": "2", "model check": "y"}, **seams)
     cfg = load_config(path)
-    assert cfg.default_agent == "local" and list(cfg.agents) == ["local"]
+    assert cfg.default_agent == "local" and [n for n in cfg.agents if not cfg.builtin(n)] == ["local"]
     a = cfg.agents["local"]
     assert (a.kind, a.provider, a.endpoint, a.model) == (
         "local", "openai_compat", "http://spark:8888/v1", "Qwen3.8-Flash-Next")

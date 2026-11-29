@@ -212,7 +212,10 @@ def _check_agent(name: str, cfg: OrahConfig, environ: Mapping[str, str], http_ge
     if agent.kind == "api":
         label = f"agent {name}: {agent.key_env} set"
         ok = bool(environ.get(agent.key_env or ""))
-        return [Check(label, ok, "set" if ok else f"environment variable {agent.key_env} is empty or unset")]
+        # a model that is not the default only matters if you pick it, so a missing key warns
+        return [Check(label, ok, "set" if ok else f"environment variable {agent.key_env} is empty "
+                      "or unset; add it to .env (see .env.example) or export it",
+                      warning=name != cfg.default_agent)]
     full = f"run `orah model check {name}` for the full test"
     url = f"{(agent.endpoint or '').rstrip('/')}/models"
     try:

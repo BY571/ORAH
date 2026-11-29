@@ -5,8 +5,8 @@ move errors, a failed model call (reason "model error: ..."), or whatever `halt_
 reports; the engine then pauses for the operator.
 
 Every message is appended to a JSONL transcript (images stored as frame files next to it).
-Only the newest `max_images_in_context` images are sent to the model; older ones become a
-text note with their path, and each tool result's text is cut to its head and tail
+At most `max_images_in_context` images are sent to the model, old ones dropped in steps (see
+`_context`) and replaced by a text note with their path, and each tool result's text is cut to its head and tail
 (MAX_RESULT_CHARS, with a marker naming the transcript), so long runs do not overflow the
 context. The transcript keeps everything in full, including the model's reasoning, which is
 never sent back to the model.
@@ -199,7 +199,8 @@ class AgentLoop:
             if getattr(msg, "usage", None):
                 self._emit("usage", dict(msg.usage))
             msg = Message(role="assistant", text=msg.text or "", tool_calls=list(msg.tool_calls),
-                          reasoning=getattr(msg, "reasoning", None))
+                          reasoning=getattr(msg, "reasoning", None),
+                          replay=getattr(msg, "replay", None))
             self._add(msg)
             if msg.reasoning:
                 self._emit("thinking", {"text": msg.reasoning[:LIVE_CAP]})
@@ -298,27 +299,34 @@ class AgentLoop:
         return dataclasses.replace(m, text=m.text[:half] + marker + m.text[-half:])
 
     def _context(self) -> list[Message]:
-        keep = self.max_images
+        """What the model sees. Old images are dropped in steps of half the image limit, not
+        one per turn: between steps the start of the conversation stays byte for byte the
+        same, so a provider's prompt cache keeps working (and Anthropic keeps the turn's
+        thinking). At most `max_images` images are sent, and never fewer than half of them
+        while that many exist."""
+        total = sum(len(m.images) for m in self.messages)
+        step = max(1, self.max_images // 2)
+        over = max(0, total - self.max_images)
+        drop = -(-over // step) * step  # rounded up to whole steps
         out: list[Message] = []
-        for m in reversed(self.messages):
+        seen = 0
+        for m in self.messages:
             m = self._cap(m)
             if m.reasoning:  # the transcript keeps it; the model never gets it back
                 m = dataclasses.replace(m, reasoning=None)
-            if not m.images:
-                out.append(m)
-                continue
-            kept, notes = [], []
-            for img in reversed(m.images):
-                if keep > 0:
-                    kept.append(img)
-                    keep -= 1
-                else:
-                    notes.append(f"[image {img.label} omitted, see {getattr(img, 'path', '')}]")
-            if notes:
-                text = "\n".join([m.text, *reversed(notes)]) if m.text else "\n".join(reversed(notes))
-                m = dataclasses.replace(m, text=text, images=list(reversed(kept)))
+            if m.images and seen < drop:
+                kept, notes = [], []
+                for img in m.images:
+                    if seen < drop:
+                        notes.append(f"[image {img.label} omitted, see {getattr(img, 'path', '')}]")
+                    else:
+                        kept.append(img)
+                    seen += 1
+                text = "\n".join([m.text, *notes]) if m.text else "\n".join(notes)
+                m = dataclasses.replace(m, text=text, images=kept)
+            else:
+                seen += len(m.images)
             out.append(m)
-        out.reverse()
         return out
 
     def _add(self, m: Message) -> None:

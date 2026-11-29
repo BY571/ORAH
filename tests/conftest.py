@@ -184,3 +184,11 @@ def _no_auto_orahd(request, monkeypatch):
 
     monkeypatch.setattr(orah.launcher, "ensure_orahd", lambda *a, **k: None)
     monkeypatch.setattr(webbrowser, "open", lambda *a, **k: True)
+
+
+@pytest.fixture(autouse=True)
+def _no_dotenv(monkeypatch):
+    """CLI tests never read your real .env files (they would put real keys in the tests)."""
+    import orah.envfile
+
+    monkeypatch.setattr(orah.envfile, "env_files", list)
