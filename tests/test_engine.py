@@ -526,8 +526,9 @@ def test_timing_written_to_meta(live_daemon, tmp_path):
     timing = meta["verdict"]["timing"]
     assert timing["explore_s"] == pytest.approx(3.0)
     assert timing["first_request_s"] == pytest.approx(1.5)
-    assert timing["attempts"] == [{"inference_s": pytest.approx(1.5), "solved": False},
-                                  {"inference_s": pytest.approx(1.5), "solved": True}]
+    assert timing["attempts"] == [  # each attempt is one model call of 10 + 1 tokens
+        {"inference_s": pytest.approx(1.5), "tokens": 11, "solved": False},
+        {"inference_s": pytest.approx(1.5), "tokens": 11, "solved": True}]
     assert meta["verdict"]["solved"] is True
     # explore: 2 model calls before each request; inference: 1 call per attempt
     assert timing["tokens"] == {"explore": {"input": 20, "output": 2},
@@ -623,7 +624,8 @@ def test_interrupted_attempt_is_recorded(env):
     a = res.attempts[0]
     assert a.verdict == {"solved": None, "attempt_end": "ended by operator"}
     assert a.inference_s == pytest.approx(1.0)
-    assert env.robot.ended[-1]["timing"]["attempts"] == [{"inference_s": 1.0, "solved": None}]
+    assert env.robot.ended[-1]["timing"]["attempts"] == [{"inference_s": 1.0, "tokens": 0,
+                                                             "solved": None}]
 
 
 def test_cancel_before_run_is_not_lost(env):
@@ -908,3 +910,27 @@ def test_unknown_run_mode_is_refused(env):
     eng, _m, _g = env.build([], {})
     with pytest.raises(ValueError, match="mode"):
         eng.run(TASK, mode="dream")
+
+
+def test_attempts_cannot_write_the_library_and_count_their_own_tokens(env):
+    script = [say("look", ("observe", {})),
+              say("", ("request_inference", {"plan": "call pick_place"})),
+              say("", ("run_python", USE_SKILL)),
+              say("", ("finish", {"summary": "placed"}))]
+    for m, used in zip(script, (1000, 2000, 30, 4), strict=True):
+        m.usage = {"input": used, "output": 0}
+    eng, model, _g = env.build(script, {"accept": [("accept", None)], "verdicts": [SOLVED]})
+    res = eng.run(TASK)
+    explore_tools, attempt_tools = model.calls[0][1], model.calls[2][1]
+    assert {"save_skill", "save_note"} <= set(explore_tools)
+    assert not {"save_skill", "save_note"} & set(attempt_tools)
+    assert {"read_entry", "search_library"} <= set(attempt_tools)
+    assert "read only" in model.calls[2][0][0].text
+    assert "can only read the library" in model.calls[0][0][0].text  # explore knows it too
+    # each scripted model call reports usage; the attempt's tokens are only its own calls
+    assert res.attempts[0].tokens == 34  # the two attempt calls, not the 3000 of explore
+    tok = [e.data for e in env.events if e.kind == "tokens"]
+    assert tok[-1]["attempt"] == {"input": 34, "output": 0}
+    assert "attempt" not in tok[0]  # explore turns have no attempt counter
+    verdict = next(e for e in env.events if e.kind == "verdict")
+    assert verdict.data["tokens"] == 34

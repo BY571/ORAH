@@ -160,7 +160,8 @@ def explore_prompt(cfg: OrahConfig, tools: Sequence[Any], library_hits: Sequence
         ("You control a real robot arm through tools. This is the explore phase: work out how "
         "to solve the task the user gives you. Look at the cameras, find out how commands move "
         "the arm, write and test code with run_python, and save what works with save_skill and "
-        "save_note."),
+        "save_note. An inference attempt can only read the library, so save everything it "
+        "needs before you request one."),
         METHOD,
         NOTES,
         _robot_frame(cfg),
@@ -192,7 +193,9 @@ def inference_prompt(cfg: OrahConfig, tools: Sequence[Any], plan: str,
         "skills with `from orah_lib import name` in run_python. Call `finish` with a short "
         "summary when done (or when you cannot continue); a judge then checks the scene. "
         "Read the notes listed below with read_entry first: they hold what exploration "
-        "measured."),
+        "measured. The library is read only in an attempt: this is execution, not "
+        "exploration, so skills and notes cannot be saved or changed. Code you need beyond "
+        "the skills you write in run_python, and it is gone after the attempt."),
         "## Plan written during exploration\n" + plan,
         format_hits(library_hits),
         _robot_frame(cfg),

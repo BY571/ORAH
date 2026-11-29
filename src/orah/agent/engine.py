@@ -45,6 +45,8 @@ __all__ = [
 ]
 
 RUN_MODES = ("explore", "inference")
+# inference is execution only: the library is read, never written
+WRITE_TOOLS = frozenset({"save_skill", "save_note"})
 NO_PLAN = ("No plan was saved with this library. Read the notes and use the saved skills to "
            "solve the task.")
 PHASES = ("explore", "awaiting_acceptance", "inference", "judging", "paused", "done")
@@ -81,6 +83,7 @@ class Event:
 class Attempt:
     inference_s: float
     verdict: dict
+    tokens: int = 0  # input + output of this attempt's model calls (the judge's not counted)
 
 
 @dataclass
@@ -462,7 +465,10 @@ class RunEngine:
     def _attempt(self, plan: str) -> Attempt:
         n = len(self.attempts) + 1
         self.session.restart()  # only saved skills carry over
-        tools = self.tools  # no request_inference here
+        tools = [t for t in self.tools if t.name not in WRITE_TOOLS]  # no request_inference
+        self.attempt_tokens = {"input": 0, "output": 0}
+        self._emit("tokens", {**{p: dict(v) for p, v in self.tokens.items()},
+                              "attempt": dict(self.attempt_tokens)})  # the counter starts at 0
         hits = self.library.search(self.task, k=5)
         loop = self._loop(tools, f"transcript-attempt-{n}.jsonl",
                           inference_prompt(self.cfg, tools, plan, hits))
@@ -479,10 +485,11 @@ class RunEngine:
                    else "ended by operator" if isinstance(exc, _Ended)
                    else f"interrupted ({type(exc).__name__})")
             attempt = Attempt(round(self.timers.inference[-1], 3),
-                              {"solved": None, "attempt_end": end})
+                              {"solved": None, "attempt_end": end}, self._attempt_used())
             self.attempts.append(attempt)
             self._emit("verdict", {"attempt": n, "verdict": attempt.verdict,
-                                   "inference_s": attempt.inference_s})
+                                   "inference_s": attempt.inference_s,
+                                   "tokens": attempt.tokens})
             raise
         cells, self._cells = self._cells, None
         self._set_phase("judging")
@@ -491,10 +498,10 @@ class RunEngine:
             verdict["attempt_end"] = f"step limit ({self.max_steps}) reached before finish"
         else:
             verdict["attempt_end"] = f"finish: {(out.args or {}).get('summary', '')}"
-        attempt = Attempt(round(self.timers.inference[-1], 3), verdict)
+        attempt = Attempt(round(self.timers.inference[-1], 3), verdict, self._attempt_used())
         self.attempts.append(attempt)
         self._emit("verdict", {"attempt": n, "verdict": verdict,
-                               "inference_s": attempt.inference_s})
+                               "inference_s": attempt.inference_s, "tokens": attempt.tokens})
         self._record_uses(cells, verdict.get("solved"))
         return attempt
 
@@ -574,13 +581,17 @@ class RunEngine:
             "explore_s": round(self.timers.current_explore(), 3),
             "first_request_s": (None if self.first_request_s is None
                                 else round(self.first_request_s, 3)),
-            "attempts": [{"inference_s": a.inference_s, "solved": a.verdict.get("solved")}
-                         for a in self.attempts],
+            "attempts": [{"inference_s": a.inference_s, "tokens": a.tokens,
+                          "solved": a.verdict.get("solved")} for a in self.attempts],
             "tokens": {p: dict(v) for p, v in self.tokens.items()},
             # operator hints the agent read; any during inference means the attempt had help
             "operator_messages": dict(getattr(self, "operator_messages", {})),
             "max_tokens": self.max_tokens,
         }
+
+    def _attempt_used(self) -> int:
+        t = getattr(self, "attempt_tokens", None) or {}
+        return int(t.get("input", 0)) + int(t.get("output", 0))
 
     def _tokens_used(self) -> int:
         return sum(v["input"] + v["output"] for v in self.tokens.values())
@@ -734,10 +745,17 @@ class RunEngine:
 
     def _loop_event(self, kind: str, data: dict) -> None:
         if kind == "usage":
-            bucket = self.tokens["inference" if self.phase == "inference" else "explore"]
+            inference = self.phase == "inference"
+            bucket = self.tokens["inference" if inference else "explore"]
             for k in ("input", "output"):
-                bucket[k] += int(data.get(k, 0) or 0)
-            self._emit("tokens", {p: dict(v) for p, v in self.tokens.items()})
+                n = int(data.get(k, 0) or 0)
+                bucket[k] += n
+                if inference:
+                    self.attempt_tokens[k] += n
+            payload = {p: dict(v) for p, v in self.tokens.items()}
+            if inference:
+                payload["attempt"] = dict(self.attempt_tokens)
+            self._emit("tokens", payload)
             if self.max_tokens and not self._budget_hit and self._tokens_used() >= self.max_tokens:
                 self._budget_hit = True  # the loop stops before its next model turn
                 self._emit("error", {"message": f"token limit reached: {self._tokens_used():,} of "

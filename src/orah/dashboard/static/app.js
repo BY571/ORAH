@@ -329,7 +329,9 @@ function onVerdict(d) {
   const v = d.verdict || {};
   const body = addStep("verdict", "verdict", "verdict");
   body.appendChild(el("div", "head", `Attempt ${d.attempt}: ${solvedWord(v.solved)}`));
-  const parts = [`inference ${secs(d.inference_s)}`, `judge ${v.judge || "-"}`];
+  const parts = [`inference ${secs(d.inference_s)}`];
+  if (d.tokens != null) parts.push(`${fmtTokens(d.tokens)} tokens`);
+  parts.push(`judge ${v.judge || "-"}`);
   if (v.attempt_end) parts.push(v.attempt_end);
   body.appendChild(el("p", "result", parts.join(" · ")));
   const why = v.note || v.reasons;
@@ -379,6 +381,14 @@ function renderTokens() {
   for (const p of ["explore", "inference"]) {
     const v = t[p] || { input: 0, output: 0 };
     $(`k-${p}`).textContent = `${fmtTokens(v.input + v.output)} tokens`;
+  }
+  // the inference box counts the current (or last) attempt; the total of all attempts follows
+  // when there was more than one
+  const a = run.attemptTokens, all = t.inference || { input: 0, output: 0 };
+  if (a) {
+    const mine = a.input + a.output, total = all.input + all.output;
+    $("k-inference").textContent = `${fmtTokens(mine)} tokens this attempt` +
+      (total > mine ? ` · ${fmtTokens(total)} all attempts` : "");
   }
 }
 
@@ -505,9 +515,10 @@ function handle(ev) {
     case "tokens": {
       // the growth of total input since the last update is the newest turn's prompt size
       const prev = run.tokens, sum = (x) => ((x || {}).explore || {}).input + ((x || {}).inference || {}).input;
-      if (prev) run.lastIn = sum(d) - sum(prev);
-      else run.lastIn = sum(d);
+      if (!prev) run.lastIn = sum(d);
+      else if (sum(d) > sum(prev)) run.lastIn = sum(d) - sum(prev);  // not the attempt reset
       run.tokens = d;
+      if (d.attempt) run.attemptTokens = d.attempt;
       renderTokens();
       renderTech();
       break;
