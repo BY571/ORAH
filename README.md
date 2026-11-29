@@ -129,7 +129,7 @@ Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown
 - **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `max_images_in_context`, `temperature` (openai_compat), `effort` (anthropic: low to max), `extra_body`). `claude` and `gpt` are built in. `default_agent` picks one.
 - **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (`radius`: reach in metres from the base's turning axis at the table, `angle`: turn in degrees; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
-- **`compute`**: extra machines (Jetson, eGPU). Shown to the agent; dispatch is not built yet.
+- **`compute`**: extra machines (Jetson, eGPU). Shown to the agent.
 - **`daemon`**: `host`, `port`, `heartbeat_timeout_s`.
 
 Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.json`, `events.jsonl`, frames and transcripts), `library/` (skills as Python, notes as Markdown, editable by hand), `library-archive/` (libraries set aside with `--library fresh`), `calibration/`. Override with `ORAH_CONFIG` and `ORAH_DATA_DIR`.
