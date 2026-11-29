@@ -135,8 +135,6 @@ Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown
 Data lives in `~/.local/share/orah/`: `runs/` (one folder per run with `meta.json`, `events.jsonl`, frames and transcripts), `library/` (skills as Python, notes as Markdown, editable by hand), `library-archive/` (libraries set aside with `--library fresh`), `calibration/`. Override with `ORAH_CONFIG` and `ORAH_DATA_DIR`.
 </details>
 
-## Roadmap
+## Related work
 
-Dispatching jobs to extra compute, an `orah eval` benchmark, embedding search for the library, and a sandboxed code session.
-
-Related work: [AMP1](https://arxiv.org/abs/2611.09892), [VIA](https://arxiv.org/abs/2607.11119), [RoboARCade](https://arxiv.org/abs/2611.08209), [Code as Policies](https://arxiv.org/abs/2209.07753). License: Apache 2.0.
+[AMP1](https://arxiv.org/abs/2611.09892), [VIA](https://arxiv.org/abs/2607.11119), [RoboARCade](https://arxiv.org/abs/2611.08209), [Code as Policies](https://arxiv.org/abs/2209.07753). License: Apache 2.0.
