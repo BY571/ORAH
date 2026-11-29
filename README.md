@@ -95,7 +95,7 @@ Claude Code has a shell, so stop it from clearing your stops. Add this to `.clau
 <details>
 <summary>Models: Claude, GPT, local, and switching between them</summary>
 
-- **Built in:** `claude` (Claude Opus 5.5, adaptive thinking at effort high, summarized into the trace) and `gpt` (OpenAI `gpt-6.1-sol`). Each needs only its key: put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` in the ORAH folder or in `~/.config/orah/.env` (git ignored; a variable you export wins). An agent of the same name in your config replaces the built-in one, e.g. to pick another model id or `effort`.
+- **Built in:** `claude` (Claude Opus 5.5, adaptive thinking at effort high, summarized into the trace) and `gpt` (OpenAI GPT-6.2 Astra, `gpt-6.2-astra`). Each needs only its key: put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` in the ORAH folder or in `~/.config/orah/.env` (git ignored; a variable you export wins). An agent of the same name in your config replaces the built-in one, e.g. to pick another model id or `effort`.
 - **Switching:** pick the model in the dashboard for each run, or `orah run --agent claude`. `orah model list` shows every model and whether its key is there; `orah model use NAME` makes one the default.
 - **Local:** any server that speaks the OpenAI chat completions API with tool calls and image input works: vLLM, llama.cpp, Ollama, or a DGX Spark recipe. ORAH does not manage the server; you start it and add an agent with `kind: local` and its `endpoint` (or pick `l` in `orah setup`). Recipes per hardware are in [recipes/README.md](recipes/README.md).
 - `orah model check NAME` tests listing, chat, a tool call and an image, for any of them.

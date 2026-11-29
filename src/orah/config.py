@@ -178,7 +178,7 @@ class DaemonCfg(_Model):
 BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
     "claude": {"kind": "api", "provider": "anthropic", "model": "claude-opus-5-5",
                "key_env": "ANTHROPIC_API_KEY", "effort": "high", "max_images_in_context": 12},
-    "gpt": {"kind": "api", "provider": "openai_compat", "model": "gpt-6.1-sol",
+    "gpt": {"kind": "api", "provider": "openai_compat", "model": "gpt-6.2-astra",
             "key_env": "OPENAI_API_KEY", "max_images_in_context": 12},
 }
 
