@@ -111,7 +111,7 @@ Read this before an agent moves a real arm.
 - **Every move is checked** against the joint limits, the table clearance and your workspace before anything moves. Joint speed and tip speed are capped.
 - **Watchdog:** if a client dies mid move, the arm stops.
 - When `orahd` exits, the arm keeps holding its pose. Run `orah relax` first if you want it limp.
-- **The code session is not a sandbox.** Agent code runs as your user, with secrets removed from its environment. Stay near the arm and only run models you trust.
+- **The code session is not a sandbox.** Agent code runs as your user, with secrets removed from its environment; the value of any key in ORAH's environment is replaced by `[redacted NAME]` in every tool result, before the model, the transcript, the dashboard or a trace sees it. Stay near the arm and only run models you trust.
 
 <details>
 <summary>More on safety and networking</summary>

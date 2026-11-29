@@ -55,7 +55,9 @@ MAX_STDOUT = 50_000
 MAX_ERROR = 20_000
 MAX_IMAGES = 8
 MAX_PNG_BYTES = 5_000_000
-_SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS")
+from orah.secrets import SECRET_SUFFIXES as _SECRET_SUFFIXES
+from orah.secrets import redact
+
 OPERATOR_STOPPED = "the operator stopped the arm; the operator must resume the arm"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -439,7 +441,8 @@ class CodeSession:
         return body if isinstance(body, dict) else {}
 
     def _log_cell(self, seq: int, code: str, timed_out: bool, error: str | None) -> None:
-        payload = {"seq": seq, "code": code, "timed_out": timed_out, "error": error}
+        payload = {"seq": seq, "code": redact(code), "timed_out": timed_out,
+                   "error": redact(error) if error else error}
         try:
             self._post("/events", {"kind": "code", "payload": payload})
         except httpx.HTTPError as exc:

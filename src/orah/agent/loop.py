@@ -29,6 +29,7 @@ import numpy as np
 import openai
 
 from orah.models import ImagePart, Message, ModelError
+from orah.secrets import redact
 from orah.tools import Tool, ToolResult
 
 __all__ = ["MODEL_ERROR", "AgentLoop", "LoopOutcome", "encode_frame"]
@@ -259,6 +260,8 @@ class AgentLoop:
                 res = tool.handler(call.args)
             except Exception as exc:  # noqa: BLE001 - a broken tool must not end the loop
                 res = ToolResult(f"error: {exc}")
+        # an API key read from a file never reaches the model, the transcript or the page
+        res = dataclasses.replace(res, text=redact(res.text))
         frames = []
         for n, (label, rgb) in enumerate(res.images, 1):
             try:

@@ -20,6 +20,7 @@ import numpy as np
 from mcp import types
 from mcp.server import Server, ServerRequestContext
 
+from orah.secrets import redact
 from orah.tools import Tool, ToolContext, ToolResult, build_tools
 
 __all__ = ["build_server", "run_stdio", "to_content"]
@@ -54,7 +55,7 @@ JPEG_QUALITY = 85
 
 def to_content(res: ToolResult) -> list[types.TextContent | types.ImageContent]:
     out: list[types.TextContent | types.ImageContent] = [
-        types.TextContent(type="text", text=res.text)]
+        types.TextContent(type="text", text=redact(res.text))]
     for _label, rgb in res.images:
         arr = np.ascontiguousarray(rgb)
         scale = MAX_SIDE / max(arr.shape[:2])
