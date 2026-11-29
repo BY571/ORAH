@@ -212,6 +212,27 @@ def test_torque_on_with_gripper_goal_keeps_the_grasp(so):
     assert so.last.log[-1] == "torque on"
 
 
+def test_joint_offsets_shift_reads_writes_and_limits(so):
+    """A joint whose zero sits off the URDF's: reads, limits and writes all move by the offset,
+    so a goal read back and written again lands where it was."""
+    arm = LeRobotArm(RobotCfg(**ROBOT, joint_offsets={"shoulder_lift": -6.9}))
+    arm.connect()
+    j = arm.read_joints()
+    assert j["shoulder_lift"] == pytest.approx(1.5 - 6.9)
+    assert j["elbow_flex"] == 1.5  # joints without an offset are untouched
+    arm.write_joints(j)
+    assert so.last.sent["shoulder_lift.pos"] == pytest.approx(1.5)
+    assert so.last.sent["elbow_flex.pos"] == 1.5
+    lim, plain = arm.joint_limits()["shoulder_lift"], make_arm().joint_limits()["shoulder_lift"]
+    assert lim == pytest.approx((plain[0] - 6.9, plain[1] - 6.9))
+
+
+@pytest.mark.parametrize("bad", [{"gripper": 2.0}, {"nose": 1.0}, {"elbow_flex": 30.0}])
+def test_joint_offsets_are_validated(bad):
+    with pytest.raises(ValueError):
+        RobotCfg(**ROBOT, joint_offsets=bad)
+
+
 # ---- OpenCV camera (cv2.VideoCapture mocked) ----
 
 

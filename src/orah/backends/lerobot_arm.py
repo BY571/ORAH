@@ -23,6 +23,7 @@ class LeRobotArm:
             disable_torque_on_disconnect=False,  # orahd exit must leave the arm holding (R23)
         )
         self._robot = SOFollower(rcfg)
+        self._offset = dict(cfg.joint_offsets)
 
     def _not_calibrated(self) -> ConnectionError:
         return ConnectionError(
@@ -73,10 +74,12 @@ class LeRobotArm:
         missing = [j for j in JOINTS if j not in joints]
         if missing:
             raise RuntimeError(f"arm read is missing joints: {missing}")
-        return joints
+        return {j: v + self._offset.get(j, 0.0) for j, v in joints.items()}
 
     def write_joints(self, target: dict[str, float]) -> None:
-        self._robot.send_action({f"{j}{_SUFFIX}": float(v) for j, v in target.items()})
+        self._robot.send_action(
+            {f"{j}{_SUFFIX}": float(v) - self._offset.get(j, 0.0) for j, v in target.items()}
+        )
 
     def set_torque(self, enabled: bool, gripper_goal: float | None = None) -> None:
         """Enable or disable torque on every motor.
@@ -110,5 +113,7 @@ class LeRobotArm:
             # lerobot DEGREES mode: deg = (raw - mid) * 360 / (resolution - 1)
             mid = (cal.range_min + cal.range_max) / 2
             res = bus.resolution(bus.motors[name].model) - 1
-            limits[name] = ((cal.range_min - mid) * 360 / res, (cal.range_max - mid) * 360 / res)
+            off = self._offset.get(name, 0.0)
+            limits[name] = ((cal.range_min - mid) * 360 / res + off,
+                            (cal.range_max - mid) * 360 / res + off)
         return limits

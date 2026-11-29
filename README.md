@@ -127,7 +127,9 @@ Read this before an agent moves a real arm.
 Start from [examples/config.example.yaml](examples/config.example.yaml). Unknown keys are rejected.
 
 - **`agents`**: named models (`kind: api|local`, `provider: anthropic|openai_compat`, `model`, `key_env` or `endpoint`; optional `timeout_s`, `max_tokens`, `max_images_in_context`, `temperature` (openai_compat), `effort` (anthropic: low to max), `extra_body`). `claude` and `gpt` are built in. `default_agent` picks one.
-- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (`radius`: reach in metres from the base's turning axis at the table, `angle`: turn in degrees; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`.
+- **`robot`**: `backend` (`lerobot` or `fake`), `port`, `robot_id`, `calibration_dir`, `workspace` (`radius`: reach in metres from the base's turning axis at the table, `angle`: turn in degrees; or a box of x, y, z ranges in metres), `table_z`, `table_margin`, `max_joint_speed_dps` (60), `max_ee_speed_mps` (0.10), `home`, `joint_offsets`.
+
+  `joint_offsets` (degrees per arm joint, at most 15) corrects a joint whose zero sits off the model's even after a careful calibration: lerobot puts each zero midway between the joint's hard stops, and on some builds that is a few degrees from the URDF's zero. The symptom is a tip that is placed lower or higher the farther the arm reaches. To measure it, relax the arm and rest the fixed jaw's tip on the table in many poses (near and far, wrist bent different ways): the computed tip height should be the same in every pose, and an offset that makes it so (with `table_z` set to that height) is the correction.
 - **`cameras`**: named cameras with `device`, `width`, `height`, `fps`, `rotation`, `fourcc`.
 - **`compute`**: extra machines (Jetson, eGPU). Shown to the agent.
 - **`daemon`**: `host`, `port`, `heartbeat_timeout_s`.

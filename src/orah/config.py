@@ -119,6 +119,9 @@ Workspace = Annotated[
 ]
 
 
+MAX_JOINT_OFFSET_DEG = 15.0
+
+
 class RobotCfg(_Model):
     backend: Literal["lerobot", "fake"]
     port: str
@@ -130,6 +133,21 @@ class RobotCfg(_Model):
     max_joint_speed_dps: float = 60.0
     max_ee_speed_mps: float = 0.10
     home: dict[str, float]
+    # degrees added to a joint's reading (and taken off its goals) where this arm's zero sits
+    # off the URDF's; measured by touching the table, see the README
+    joint_offsets: dict[str, float] = {}
+
+    @field_validator("joint_offsets")
+    @classmethod
+    def _offsets(cls, v: dict[str, float]) -> dict[str, float]:
+        arm = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+        for name, deg in v.items():
+            if name not in arm:
+                raise ValueError(f"joint_offsets: {name!r} is not an arm joint {arm}")
+            if not abs(deg) <= MAX_JOINT_OFFSET_DEG:
+                raise ValueError(f"joint_offsets: {name} = {deg} is beyond "
+                                 f"±{MAX_JOINT_OFFSET_DEG}°; recalibrate the arm instead")
+        return v
 
 
 class CameraCfg(_Model):
