@@ -113,9 +113,9 @@ def library_list() -> None:
     if not rows:
         typer.echo("no libraries yet")
         return
-    typer.echo(f"{'folder':28} {'name':20} {'skills':>6} {'notes':>6}  plan")
+    typer.echo(f"{'folder':36} {'name':20} {'skills':>6} {'notes':>6}  plan")
     for r in rows:
-        typer.echo(f"{r['folder']:28} {r['name'] or '-':20} {r['skills']:>6} {r['notes']:>6}  "
+        typer.echo(f"{r['folder']:36} {r['name'] or '-':20} {r['skills']:>6} {r['notes']:>6}  "
                    f"{'yes' if r['plan'] else 'no'}")
 
 
