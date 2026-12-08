@@ -26,10 +26,11 @@ def _image_parts(images: list[ImagePart]) -> list[dict[str, Any]]:
     return parts
 
 
-def _to_openai(messages: list[Message]) -> list[dict[str, Any]]:
+def _to_openai(messages: list[Message], inline_tool_images: bool = False) -> list[dict[str, Any]]:
+    """Chat completions messages. Images from a tool result go inside its tool message when
+    `inline_tool_images`; otherwise, for servers that reject images in tool messages, into one
+    user message after the whole run of tool messages answering an assistant turn."""
     out: list[dict[str, Any]] = []
-    # Images from tool results cannot live in tool messages; they go in a user message
-    # emitted after the whole run of tool messages answering one assistant turn.
     pending: list[dict[str, Any]] = []
 
     def flush() -> None:
@@ -64,6 +65,9 @@ def _to_openai(messages: list[Message]) -> list[dict[str, Any]]:
                     for tc in m.tool_calls
                 ]
             out.append(d)
+        elif m.images and inline_tool_images:
+            content = ([{"type": "text", "text": m.text}] if m.text else []) + _image_parts(m.images)
+            out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": content})
         else:
             text = m.text
             if m.images:
@@ -159,7 +163,8 @@ class OpenAICompatModel:
         return _assemble(stream, self.on_delta)
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Message:
-        kwargs: dict[str, Any] = {"model": self.cfg.model, "messages": _to_openai(messages)}
+        kwargs: dict[str, Any] = {"model": self.cfg.model, "messages": _to_openai(
+            messages, inline_tool_images=self.cfg.tool_images == "inline")}
         if tools:
             kwargs["tools"] = _tool_defs(tools)
         if self.cfg.max_tokens is not None:

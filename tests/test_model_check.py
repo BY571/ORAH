@@ -24,8 +24,9 @@ class FakeOpenAI:
     """A tiny OpenAI compatible server: GET /models and POST /chat/completions."""
 
     def __init__(self, models=("m",), tools=True, vision=True, color="red", args=None, down=False,
-                 final="The sum is 5."):
+                 final="The sum is 5.", tool_vision=True):
         self.final = final
+        self.tool_vision = tool_vision  # False: rejects images in tool messages, as OpenAI does
         self.models, self.tools, self.vision, self.color = models, tools, vision, color
         self.args = args if args is not None else {"a": 2, "b": 3}
         self.down = down
@@ -45,6 +46,10 @@ class FakeOpenAI:
                                                         "--enable-auto-tool-choice"}})
         images = [p for m in msgs if isinstance(m.get("content"), list)
                   for p in m["content"] if p.get("type") == "image_url"]
+        if not self.tool_vision and any(m["role"] == "tool" and isinstance(m["content"], list)
+                                        for m in msgs):
+            return httpx2.Response(400, json={"error": {"message": "Image URLs are only allowed "
+                                                        "for messages with role 'user'"}})
         if images:
             if not self.vision:
                 return httpx2.Response(400, json={"error": {"message": "image input not supported"}})
@@ -52,8 +57,9 @@ class FakeOpenAI:
         if msgs[-1]["role"] == "tool":
             return httpx2.Response(200, json=_reply({"role": "assistant", "content": self.final}))
         if body.get("tools"):
+            name = body["tools"][0]["function"]["name"]
             call = {"id": "c1", "type": "function",
-                    "function": {"name": "add", "arguments": json.dumps(self.args)}}
+                    "function": {"name": name, "arguments": json.dumps(self.args if name == "add" else {})}}
             return httpx2.Response(200, json=_reply({"role": "assistant", "content": None,
                                                      "tool_calls": [call]}))
         return httpx2.Response(200, json=_reply({"role": "assistant", "content": "pong"}))
@@ -76,7 +82,7 @@ def _run(server, cfg=None):
 def test_all_checks_pass_against_a_capable_server():
     server = FakeOpenAI()
     results = _run(server)
-    assert list(results) == ["models", "chat", "tools", "image"]
+    assert list(results) == ["models", "chat", "tools", "image", "tool image"]
     assert all(r.ok for r in results.values()), results
     assert all(r.latency_s is not None and r.latency_s >= 0 for r in results.values())
     # the tool round trip sent the tool result back
@@ -91,7 +97,8 @@ def test_model_not_listed_names_the_ids_the_server_has():
 def test_unreachable_server_fails_and_skips_the_rest():
     results = _run(FakeOpenAI(down=True))
     assert not results["models"].ok
-    assert all(not results[n].ok and "not run" in results[n].detail for n in ("chat", "tools", "image"))
+    assert all(not results[n].ok and "not run" in results[n].detail
+               for n in ("chat", "tools", "image", "tool image"))
 
 
 def test_server_without_tool_calls_fails_the_tools_line():
@@ -115,6 +122,26 @@ def test_image_check_needs_the_word_red():
     assert not _run(FakeOpenAI(vision=False))["image"].ok
 
 
+def test_tool_image_check_sends_the_picture_inside_the_tool_message_for_local_agents():
+    server = FakeOpenAI()
+    assert _run(server)["tool image"].ok
+    last = server.bodies[-1]["messages"]
+    assert [m["role"] for m in last] == ["user", "assistant", "tool"]
+    assert [p["type"] for p in last[-1]["content"]] == ["text", "text", "image_url"]
+
+
+def test_tool_image_check_fails_on_a_server_that_rejects_images_in_tool_messages():
+    result = _run(FakeOpenAI(tool_vision=False))["tool image"]
+    assert not result.ok and "only allowed" in result.detail
+    # the user_message layout is the fallback for such servers
+    assert _run(FakeOpenAI(tool_vision=False), _local(tool_images="user_message"))["tool image"].ok
+
+
+def test_tool_image_check_needs_a_look_call_and_the_word_red():
+    assert not _run(FakeOpenAI(tools=False))["tool image"].ok
+    assert not _run(FakeOpenAI(color="blue"))["tool image"].ok
+
+
 def test_red_square_png_is_a_real_png_red_on_white():
     png = model_check.red_square_png(size=8, square=4)
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
@@ -128,9 +155,9 @@ def test_red_square_png_is_a_real_png_red_on_white():
 def test_format_prints_one_line_per_check_with_latency():
     out = model_check.format_results(_run(FakeOpenAI(color="blue")).values())
     lines = out.splitlines()
-    assert len(lines) == 4
+    assert len(lines) == 5
     assert lines[0].startswith("ok") and " ms" in lines[0]
-    assert lines[3].startswith("FAIL")
+    assert lines[3].startswith("FAIL") and lines[4].startswith("FAIL  tool image")
 
 
 def _write_cfg(tmp_path, agents, default):
@@ -168,12 +195,16 @@ class FakeAnthropic:
         body = json.loads(request.content)
         last = body["messages"][-1]["content"]
         kinds = [b["type"] for b in last] if isinstance(last, list) else []
+        kinds += [c["type"] for b in last if isinstance(last, list) and b["type"] == "tool_result"
+                  and isinstance(b.get("content"), list) for c in b["content"]]
         if "image" in kinds:
             content = [{"type": "text", "text": "Red"}]
         elif "tool_result" in kinds:
             content = [{"type": "text", "text": "5"}]
         elif body.get("tools"):
-            content = [{"type": "tool_use", "id": "t1", "name": "add", "input": {"a": 2, "b": 3}}]
+            name = body["tools"][0]["name"]
+            content = [{"type": "tool_use", "id": "t1", "name": name,
+                        "input": {"a": 2, "b": 3} if name == "add" else {}}]
         else:
             content = [{"type": "text", "text": "pong"}]
         return stream_response({"id": "m", "type": "message", "role": "assistant",

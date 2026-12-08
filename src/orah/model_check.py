@@ -13,7 +13,7 @@ import openai
 from orah.config import AgentCfg
 from orah.models import ImagePart, Message, ModelError, ToolCall, make_model
 
-NAMES = ("models", "chat", "tools", "image")
+NAMES = ("models", "chat", "tools", "image", "tool image")
 
 
 @dataclass
@@ -33,6 +33,13 @@ class _AddTool:
         "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
         "required": ["a", "b"],
     })
+
+
+@dataclass
+class _LookTool:
+    name: str = "look"
+    description: str = "Take a picture with the camera."
+    schema: dict = field(default_factory=lambda: {"type": "object", "properties": {}})
 
 
 def default_http_client() -> Any:
@@ -94,7 +101,7 @@ def _timed(name: str, fn: Callable[[], tuple[bool, str]]) -> Result:
 
 
 def run_checks(name: str, cfg: AgentCfg, http_client: Any = None) -> list[Result]:
-    """Run the four checks against agent `name`; HTTP goes through `http_client` (tests)."""
+    """Run the checks against agent `name`; HTTP goes through `http_client` (tests)."""
     http_client = http_client if http_client is not None else default_http_client()
     try:
         model = make_model(cfg, http_client, name=name)
@@ -145,8 +152,25 @@ def run_checks(name: str, cfg: AgentCfg, http_client: Any = None) -> list[Result
             return True, f"replied {_short(out.text)!r}"
         return False, f"expected red, replied {_short(out.text)!r}"
 
+    def tool_image() -> tuple[bool, str]:
+        # camera images reach the agent in tool results; how they are laid out there differs
+        # by provider and by the agent's tool_images setting
+        tool = _LookTool()
+        ask = [Message(role="user", text="Call the look tool, then tell me the color of the square "
+                                         "in the picture. Answer with one word.")]
+        out = model.complete(ask, [tool])
+        if not out.tool_calls or out.tool_calls[0].name != "look":
+            return False, f"no look call (replied {_short(out.text)!r})"
+        result = Message(role="tool", text="picture taken", tool_call_id=out.tool_calls[0].id,
+                         images=[ImagePart("camera", red_square_png())])
+        final = model.complete(ask + [out, result], [tool])
+        if "red" in final.text.lower():
+            return True, f"replied {_short(final.text)!r}"
+        return False, f"expected red, replied {_short(final.text)!r}"
+
     results = [_timed("models", models)]
-    for check_name, fn in (("chat", chat), ("tools", tools), ("image", image)):
+    for check_name, fn in (("chat", chat), ("tools", tools), ("image", image),
+                           ("tool image", tool_image)):
         if unreachable:
             results.append(Result(check_name, False, "not run, the server is unreachable"))
         else:
@@ -159,7 +183,7 @@ def format_results(results: Iterable[Result]) -> str:
     lines = []
     for r in results:
         ms = "" if r.latency_s is None else f"{r.latency_s * 1000:.0f} ms"
-        lines.append(f"{'ok' if r.ok else 'FAIL':<5} {r.name:<7} {ms:>9}  {r.detail}")
+        lines.append(f"{'ok' if r.ok else 'FAIL':<5} {r.name:<10} {ms:>9}  {r.detail}")
     slow = [r.name for r in results if r.latency_s is not None and r.latency_s > SLOW_S]
     if slow:
         lines.append(f"hint: {', '.join(slow)} took over {SLOW_S:.0f} s, likely long thinking. Set "
