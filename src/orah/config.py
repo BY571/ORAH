@@ -44,6 +44,11 @@ class AgentCfg(_Model):
     max_tokens: int | None = None
     temperature: float | None = None  # openai_compat only
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # anthropic, openai
+    # openai_compat: where camera images from a tool result go. inline: inside the tool message,
+    # the layout of the Qwen chat templates and of TRL tool rollouts; user_message: in a user
+    # message after the tool messages, for servers that reject images in tool messages (OpenAI's
+    # own API). None means inline for local agents, user_message for api agents
+    tool_images: Literal["inline", "user_message"] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "AgentCfg":
@@ -58,6 +63,8 @@ class AgentCfg(_Model):
                 "refuse the request", stacklevel=2)
         if self.timeout_s is None:
             self.timeout_s = 600.0 if self.kind == "local" else 120.0
+        if self.tool_images is None:
+            self.tool_images = "inline" if self.kind == "local" else "user_message"
         return self
 
 

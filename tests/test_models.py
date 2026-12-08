@@ -9,6 +9,7 @@ from anthropic_stream import stream_response
 
 from orah.config import AgentCfg
 from orah.models import ImagePart, Message, ModelError, ToolCall, make_model
+from orah.models.openai_compat import _to_openai
 
 # The openai and anthropic SDKs sit on httpx2, which respx cannot patch, so HTTP is
 # mocked with an httpx2.MockTransport injected through make_model(http_client=...).
@@ -133,6 +134,45 @@ def test_openai_images_after_all_parallel_tool_messages():
     body = json.loads(route.requests[0].content)
     assert [m["role"] for m in body["messages"]] == ["assistant", "tool", "tool", "user"]
     assert "tools" not in body
+
+
+def test_local_agents_send_tool_images_inside_the_tool_message():
+    route = Mock(LOCAL_URL, _openai_reply({"role": "assistant", "content": "hi"}))
+    make_model(_local_cfg(), route.client).complete(_history(), [FakeTool()])
+    msgs = json.loads(route.requests[0].content)["messages"]
+    # the layout of the Qwen chat templates and TRL rollouts: no extra user turn
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "tool"]
+    url = f"data:image/png;base64,{B64}"
+    assert msgs[3]["tool_call_id"] == "c1"
+    assert msgs[3]["content"] == [{"type": "text", "text": "done"}, {"type": "text", "text": "[overview]"},
+                                  {"type": "image_url", "image_url": {"url": url}}]
+
+
+def test_inline_tool_images_keep_parallel_results_apart_and_drop_the_note():
+    msgs = _to_openai([
+        Message(role="assistant", tool_calls=[ToolCall("a", "t", {}), ToolCall("b", "t", {})]),
+        Message(role="tool", text="", tool_call_id="a", images=[ImagePart("l", PNG)]),
+        Message(role="tool", text="r2", tool_call_id="b"),
+    ], inline_tool_images=True)
+    assert [m["role"] for m in msgs] == ["assistant", "tool", "tool"]
+    assert [p["type"] for p in msgs[1]["content"]] == ["text", "image_url"]  # no empty text part
+    assert msgs[2]["content"] == "r2"
+    assert "next message" not in json.dumps(msgs)
+
+
+@pytest.mark.parametrize(("cfg", "want"), [
+    ({"kind": "local", "endpoint": "http://x/v1"}, "inline"),
+    ({"kind": "api", "key_env": "K"}, "user_message"),
+    ({"kind": "local", "endpoint": "http://x/v1", "tool_images": "user_message"}, "user_message"),
+    ({"kind": "api", "key_env": "K", "tool_images": "inline"}, "inline"),
+])
+def test_tool_images_default_by_kind(cfg, want):
+    assert AgentCfg(provider="openai_compat", model="m", **cfg).tool_images == want
+
+
+def test_tool_images_rejects_other_values():
+    with pytest.raises(ValueError):
+        AgentCfg(kind="local", provider="openai_compat", model="m", endpoint="http://x/v1", tool_images="tool")
 
 
 def test_openai_parses_tool_call():
